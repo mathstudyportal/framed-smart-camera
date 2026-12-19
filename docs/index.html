@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Framed — Smart Camera</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app" class="camera-shell">
+    <!-- Top HUD -->
+    <header class="top-hud">
+      <div class="hud-row">
+        <div class="hud-left">
+          <button id="aspectBtn" class="pill-btn" type="button">3:4</button>
+          <button id="gridBtn" class="pill-btn" type="button">Thirds</button>
+        </div>
+        <div class="hud-right">
+          <button id="scanBtn" class="pill-btn" type="button">Scan</button>
+          <button id="flipBtn" class="icon-pill" type="button" aria-label="Flip Camera">⇄</button>
+        </div>
+      </div>
+
+      <div id="scanCoachPill" class="coach-pill hidden">
+        <span class="coach-dot"></span>
+        <span id="scanCoachText">Analyzing scene...</span>
+      </div>
+    </header>
+
+    <!-- Viewfinder Stage -->
+    <main class="stage-wrap">
+      <div id="viewfinder" class="viewfinder">
+        <video id="videoEl" playsinline autoplay muted class="hidden"></video>
+        <canvas id="demoCanvas" class="hidden"></canvas>
+
+        <!-- Grid Lines -->
+        <div id="gridOverlay" class="grid-overlay">
+          <div class="grid-v v1"></div>
+          <div class="grid-v v2"></div>
+          <div class="grid-h h1"></div>
+          <div class="grid-h h2"></div>
+        </div>
+
+        <!-- Horizon Level Bar -->
+        <div id="horizonBar" class="horizon-bar"></div>
+
+        <!-- Scan Auto Subject Reticle -->
+        <div id="scanReticle" class="scan-reticle hidden"></div>
+
+        <!-- Center Green Crosshair (when locked) -->
+        <div id="centerCrosshair" class="center-crosshair hidden"></div>
+
+        <!-- Yellow Resizable Smart Frame -->
+        <div id="smartBox" class="smart-box hidden">
+          <div id="smartBoxHandle" class="smart-handle"></div>
+        </div>
+
+        <!-- Touch capture layer for drawing a custom box -->
+        <div id="drawLayer" class="draw-layer hidden"></div>
+
+        <!-- Camera Permission / Fallback Banner -->
+        <div id="cameraNotice" class="camera-notice hidden">
+          <p id="cameraNoticeText">Using interactive Demo Scene (camera requires HTTPS on mobile).</p>
+          <button id="retryCamBtn" class="pill-btn" type="button">Enable Camera</button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Bottom Controls -->
+    <footer class="bottom-hud">
+      <div class="telemetry-row">
+        <span class="tag-auto">AUTO</span>
+        <span id="telShutter">1/240</span>
+        <span id="telIso">ISO 50</span>
+        <span id="telEv">±0</span>
+      </div>
+
+      <div id="frameCoachText" class="frame-coach-text">
+        Tap ✨ to frame a subject, or Scan to coach
+      </div>
+
+      <div id="zoomStrip" class="zoom-strip">
+        <button class="zoom-pill active" data-zoom="1" type="button">1×</button>
+        <button class="zoom-pill" data-zoom="2" type="button">2×</button>
+        <button class="zoom-pill" data-zoom="4" type="button">4×</button>
+        <button class="zoom-pill" data-zoom="8" type="button">8×</button>
+      </div>
+
+      <div class="dock-row">
+        <button id="thumbBtn" class="thumb-btn" type="button" aria-label="Last Photo">
+          <img id="thumbImg" alt="Last capture" class="hidden" />
+          <span id="thumbPlaceholder">🖼</span>
+        </button>
+
+        <button id="shutterBtn" class="shutter-btn" type="button" aria-label="Take Photo">
+          <span class="shutter-inner"></span>
+        </button>
+
+        <button id="smartFrameBtn" class="smart-btn" type="button" aria-label="Smart Frame">
+          <span id="smartFrameIcon">✨</span>
+        </button>
+      </div>
+    </footer>
+
+    <div id="flashOverlay" class="flash-overlay hidden"></div>
+  </div>
+
+  <!-- Specs Frame Preview Modal -->
+  <div id="previewModal" class="modal hidden">
+    <div class="modal-top">
+      <button id="closePreviewBtn" class="pill-btn" type="button">Done</button>
+      <label class="specs-toggle">
+        <input id="specsToggle" type="checkbox" checked />
+        <span>Specs Border</span>
+      </label>
+      <a id="downloadLink" class="pill-btn accent" download="framed-shot.jpg">Save</a>
+    </div>
+    <div class="modal-body">
+      <div id="specsCard" class="specs-card">
+        <img id="previewImg" alt="Captured shot" />
+        <div id="specsMeta" class="specs-meta">
+          <strong>Shot on Framed Web</strong>
+          <span id="specsSub">1/240 · ISO 50 · ±0</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
