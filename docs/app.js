@@ -62,6 +62,7 @@ const state = {
   lockPhase: 'idle', // idle | sizing | centering | framingUp | locked
   box: { x: 0.30, y: 0.32, w: 0.40, h: 0.36 },
   demoOffset: { x: 0, y: 0 },
+  zoomTarget: { x: 0.5, y: 0.5 },
   smoothSubj: null,
   lastDetectedSubj: null,
   lastShotUrl: null
@@ -185,7 +186,9 @@ function renderDemoScene(ts) {
 
 function applyTransform() {
   const mirror = state.facingMode === 'user' && !state.usingDemoScene ? -1 : 1;
-  const tf = `scale(${state.zoom * mirror}, ${state.zoom})`;
+  const ox = (0.5 - state.zoomTarget.x) * 100;
+  const oy = (0.5 - state.zoomTarget.y) * 100;
+  const tf = `scale(${state.zoom * mirror}, ${state.zoom}) translate(${ox}%, ${oy}%)`;
   els.video.style.transform = tf;
   els.demoCanvas.style.transform = tf;
   updateZoomStrip();
@@ -443,6 +446,10 @@ function lockDrawnBox() {
 
 function triggerAutoZoom() {
   setLockPhase('framingUp', 'Centered — framing up...');
+  const midX = state.box.x + state.box.w / 2;
+  const midY = state.box.y + state.box.h / 2;
+  state.zoomTarget = { x: midX, y: midY };
+
   const mult = Math.min(1 / Math.max(0.10, state.box.w), 1 / Math.max(0.10, state.box.h));
   state.baseZoom = state.zoom;
   state.zoom = Math.max(1, Math.min(8, state.zoom * mult));
@@ -450,7 +457,7 @@ function triggerAutoZoom() {
 
   setTimeout(() => {
     if (state.lockPhase !== 'framingUp') return;
-    setLockPhase('locked', 'Framing your shot...');
+    setLockPhase('locked', 'Perfect shot framed — Shoot');
   }, 320);
 }
 
@@ -564,7 +571,19 @@ els.scanBtn.addEventListener('click', () => {
   state.isScanning = !state.isScanning;
   els.scanBtn.classList.toggle('active-emerald', state.isScanning);
   els.scanCoachPill.classList.toggle('hidden', !state.isScanning);
-  if (!state.isScanning) {
+  clearTimeout(state.autoSelectTimer);
+  if (state.isScanning) {
+    els.frameCoachText.textContent = 'Scanning for the best shot...';
+    state.autoSelectTimer = setTimeout(() => {
+      if (!state.isScanning || !state.lastDetectedSubj) return;
+      state.box = { ...state.lastDetectedSubj };
+      state.isScanning = false;
+      els.scanBtn.classList.remove('active-emerald');
+      els.scanCoachPill.classList.add('hidden');
+      els.scanReticle.classList.add('hidden');
+      triggerAutoZoom();
+    }, 1400);
+  } else {
     state.smoothSubj = null;
     state.lastDetectedSubj = null;
     els.scanReticle.classList.add('hidden');
@@ -602,10 +621,13 @@ els.smartFrameBtn.addEventListener('click', () => {
     setLockPhase('sizing', 'Size the frame. It locks when you let go.');
   } else if (state.lockPhase === 'locked') {
     state.zoom = state.baseZoom;
+    state.zoomTarget = { x: 0.5, y: 0.5 };
     applyTransform();
-    setLockPhase('idle', 'Tap ✨ to frame a subject, or Scan to coach');
+    setLockPhase('idle', 'Tap ✨ to frame a subject, or Scan to auto-select');
   } else {
-    setLockPhase('idle', 'Tap ✨ to frame a subject, or Scan to coach');
+    state.zoomTarget = { x: 0.5, y: 0.5 };
+    applyTransform();
+    setLockPhase('idle', 'Tap ✨ to frame a subject, or Scan to auto-select');
   }
 });
 
@@ -626,12 +648,14 @@ els.shutterBtn.addEventListener('click', () => {
   outCanvas.height = outH;
   const ctx = outCanvas.getContext('2d');
 
-  // Center crop + zoom crop
+  // Center crop + zoomTarget pan + zoom crop
   const cropW = srcW / state.zoom;
   const cropH = Math.min(srcH / state.zoom, cropW / ar);
   const finalCropW = cropH * ar;
-  const sx = (srcW - finalCropW) / 2;
-  const sy = (srcH - cropH) / 2;
+  const targetCenterX = state.zoomTarget.x * srcW;
+  const targetCenterY = state.zoomTarget.y * srcH;
+  const sx = Math.max(0, Math.min(srcW - finalCropW, targetCenterX - finalCropW / 2));
+  const sy = Math.max(0, Math.min(srcH - cropH, targetCenterY - cropH / 2));
 
   ctx.save();
   if (state.facingMode === 'user' && !state.usingDemoScene) {
