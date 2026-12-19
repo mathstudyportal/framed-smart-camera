@@ -19,6 +19,15 @@ const els = {
   scanReticle: document.getElementById('scanReticle'),
   centerCrosshair: document.getElementById('centerCrosshair'),
   smartBox: document.getElementById('smartBox'),
+  smartBoxSvg: document.getElementById('smartBoxSvg'),
+  sbHalo: document.getElementById('sbHalo'),
+  sbBorder: document.getElementById('sbBorder'),
+  sbV1: document.getElementById('sbV1'),
+  sbV2: document.getElementById('sbV2'),
+  sbH1: document.getElementById('sbH1'),
+  sbH2: document.getElementById('sbH2'),
+  sbCornerHalo: document.getElementById('sbCornerHalo'),
+  sbCorner: document.getElementById('sbCorner'),
   smartBoxHandle: document.getElementById('smartBoxHandle'),
   drawLayer: document.getElementById('drawLayer'),
   cameraNotice: document.getElementById('cameraNotice'),
@@ -107,6 +116,74 @@ const faceDetector = typeof window.FaceDetector === 'function'
 let cachedFaces = [];
 let cachedFacesAt = 0;
 let faceDetectInFlight = false;
+
+// Optional on-device AI object detector (TensorFlow.js COCO-SSD, lazy-loaded, non-blocking)
+let aiModel = null;
+let aiModelLoading = false;
+let aiModelFailed = false;
+let cachedAIObjects = [];
+let cachedAIAt = 0;
+let aiDetectInFlight = false;
+
+function loadExternalScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = src;
+    s.async = true;
+    s.crossOrigin = 'anonymous';
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error(`Failed to load ${src}`));
+    document.head.appendChild(s);
+  });
+}
+
+function ensureAIModelLoaded() {
+  if (aiModel || aiModelLoading || aiModelFailed) return;
+  if (typeof document === 'undefined' || !document.head) return;
+  aiModelLoading = true;
+  Promise.resolve()
+    .then(() => (window.tf ? Promise.resolve() : loadExternalScript('https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js')))
+    .then(() => (window.cocoSsd ? Promise.resolve() : loadExternalScript('https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js')))
+    .then(() => window.cocoSsd.load({ base: 'lite_mobilenet_v2' }))
+    .then((model) => {
+      aiModel = model;
+    })
+    .catch(() => {
+      aiModelFailed = true;
+    })
+    .finally(() => {
+      aiModelLoading = false;
+    });
+}
+
+function maybeDetectAIObjectsAsync(W, H) {
+  if (!aiModel || aiDetectInFlight) return;
+  const now = performance.now();
+  if (now - cachedAIAt < 320) return;
+  aiDetectInFlight = true;
+  aiModel.detect(workCanvas, 5, 0.42)
+    .then((preds) => {
+      cachedAIObjects = (preds || []).map((p) => {
+        const [bx, by, bw, bh] = p.bbox;
+        return {
+          class: p.class,
+          score: p.score,
+          x: clamp(bx / W, 0, 1),
+          y: clamp(by / H, 0, 1),
+          w: clamp(bw / W, 0, 1),
+          h: clamp(bh / H, 0, 1)
+        };
+      });
+      cachedAIAt = performance.now();
+    })
+    .catch(() => {
+      cachedAIObjects = [];
+      cachedAIAt = performance.now();
+    })
+    .finally(() => {
+      aiDetectInFlight = false;
+    });
+}
 
 // MARK: - Responsive Viewfinder Sizing (iOS Safari safe)
 
@@ -661,6 +738,7 @@ function analyzeComposition() {
   const totalPixels = W * H;
 
   maybeDetectFacesAsync(W, H);
+  maybeDetectAIObjectsAsync(W, H);
 
   const luma = new Float32Array(totalPixels);
   const skinMask = new Uint8Array(totalPixels);
@@ -838,9 +916,20 @@ function analyzeComposition() {
   bgB /= Math.max(1, bgCnt);
   bgL /= Math.max(1, bgCnt);
 
-  // Check native FaceDetector results first (if fresh within 600ms)
+  // Check native FaceDetector results first, then on-device COCO-SSD AI objects, then portrait skin cluster
   const freshNativeFaces = (performance.now() - cachedFacesAt < 600) ? cachedFaces : [];
+  const freshAIObjects = (performance.now() - cachedAIAt < 900) ? cachedAIObjects : [];
+  const aiPeople = freshAIObjects.filter((o) => o.class === 'person' && o.score >= 0.48);
+  const aiPrimaryObj = freshAIObjects
+    .filter((o) => o.score >= 0.50 && o.w * o.h >= 0.035 && o.w * o.h <= 0.72)
+    .sort((a, b) => {
+      const aBoost = a.class === 'person' ? 1.45 : 1.0;
+      const bBoost = b.class === 'person' ? 1.45 : 1.0;
+      return (b.score * bBoost * Math.sqrt(b.w * b.h)) - (a.score * aBoost * Math.sqrt(a.w * a.h));
+    })[0] || null;
+
   let subject = null;
+  let aiLabelHint = null;
   let isClipped = severeFaceEdgeBleed;
   let isOverCropped = severeFaceEdgeBleed;
   let isTooSmall = false;
@@ -858,6 +947,7 @@ function analyzeComposition() {
       centroidY: primary.y + primary.h * 0.48,
       confidence: 0.95
     };
+    aiLabelHint = 'Portrait';
 
     if (
       primary.x < COMPOSITION_LIMITS.faceSideMargin ||
@@ -869,7 +959,6 @@ function analyzeComposition() {
       isClipped = true;
     }
 
-    // Check ANY secondary face getting sliced off the frame edge
     for (const f of freshNativeFaces) {
       if (f.x < 0.03 || f.x + f.w > 0.97 || f.y < 0.03 || f.y + f.h > 0.97) {
         isClipped = true;
@@ -884,6 +973,45 @@ function analyzeComposition() {
       isOverCropped = true;
     }
     if (area < COMPOSITION_LIMITS.faceMinArea) {
+      isTooSmall = true;
+    }
+  } else if (aiPrimaryObj) {
+    const area = aiPrimaryObj.w * aiPrimaryObj.h;
+    const isPerson = aiPrimaryObj.class === 'person';
+    subject = {
+      kind: isPerson ? 'portrait' : 'subject',
+      rect: { x: aiPrimaryObj.x, y: aiPrimaryObj.y, w: aiPrimaryObj.w, h: aiPrimaryObj.h },
+      centroidX: aiPrimaryObj.x + aiPrimaryObj.w * 0.5,
+      centroidY: aiPrimaryObj.y + aiPrimaryObj.h * (isPerson ? 0.38 : 0.5),
+      confidence: aiPrimaryObj.score
+    };
+    aiLabelHint = aiPrimaryObj.class.charAt(0).toUpperCase() + aiPrimaryObj.class.slice(1);
+
+    // Only flag clipping when a high-confidence AI person/object is truly cut off at the border
+    const checkClip = aiPrimaryObj.score >= 0.58;
+    if (checkClip) {
+      if (isPerson) {
+        if (aiPrimaryObj.y < 0.025 || aiPrimaryObj.x < 0.02 || aiPrimaryObj.x + aiPrimaryObj.w > 0.98) {
+          isClipped = true;
+        }
+      } else if (
+        aiPrimaryObj.x < 0.015 ||
+        aiPrimaryObj.x + aiPrimaryObj.w > 0.985 ||
+        aiPrimaryObj.y < 0.015 ||
+        aiPrimaryObj.y + aiPrimaryObj.h > 0.985
+      ) {
+        isClipped = true;
+      }
+    }
+
+    if (aiPeople.some((p) => p.score >= 0.60 && (p.y < 0.02 || p.x < 0.015 || p.x + p.w > 0.985))) {
+      isClipped = true;
+    }
+
+    if (area > (isPerson ? 0.62 : 0.68)) {
+      isOverCropped = true;
+    }
+    if (area < 0.04) {
       isTooSmall = true;
     }
   } else {
@@ -988,18 +1116,9 @@ function analyzeComposition() {
         confidence: clamp((salPeak - salMean) / 0.30, 0.38, 0.92)
       };
 
-      // Only flag edge clipping on isolated subjects clearly sliced across outer top/left/right borders
-      // (wide rooms, walls, floors, and horizons naturally touch edges!)
-      const isIsolated = r.w < 0.62 && r.h < 0.68;
-      if (isIsolated && (r.x < 0.025 || r.x + r.w > 0.975 || r.y < 0.025)) {
-        isClipped = true;
-      }
-      if (isIsolated && r.y + r.h > 0.975 && r.h < 0.45) {
-        isClipped = true;
-      }
-      if (area > 0.66) {
-        isOverCropped = true;
-      }
+      // Do NOT trigger false "Edges tight" on wide outdoor scenery (houses, trees, sky, window frames).
+      // Edge clipping on non-AI saliency regions is reserved strictly for faces/portraits (Signal 1 & 2)
+      // or high-confidence AI objects detected by COCO-SSD above.
       if (area < COMPOSITION_LIMITS.subjectMinArea) {
         isTooSmall = true;
       }
@@ -1127,8 +1246,11 @@ function analyzeComposition() {
     label = 'Highlights bright';
     tone = 'warn';
   } else if (meetsBalance) {
-    label = 'Balanced';
+    label = aiLabelHint ? `${aiLabelHint} · Balanced` : 'Balanced';
     tone = 'balanced';
+  } else if (aiLabelHint) {
+    label = `${aiLabelHint} · ${useGolden ? 'Golden' : 'Thirds'}`;
+    tone = 'neutral';
   } else {
     label = useGolden ? 'Golden guide' : 'Rule of thirds';
     tone = 'neutral';
@@ -1149,13 +1271,62 @@ function analyzeComposition() {
 function renderGhostFrame(rect, visualState = 'neutral') {
   const vf = els.viewfinder.getBoundingClientRect();
   if (!vf.width || !vf.height) return;
-  els.smartBox.style.left = `${rect.x * vf.width}px`;
-  els.smartBox.style.top = `${rect.y * vf.height}px`;
-  els.smartBox.style.width = `${rect.w * vf.width}px`;
-  els.smartBox.style.height = `${rect.h * vf.height}px`;
+  const pxW = Math.max(40, Math.round(rect.w * vf.width));
+  const pxH = Math.max(40, Math.round(rect.h * vf.height));
+  els.smartBox.style.left = `${Math.round(rect.x * vf.width)}px`;
+  els.smartBox.style.top = `${Math.round(rect.y * vf.height)}px`;
+  els.smartBox.style.width = `${pxW}px`;
+  els.smartBox.style.height = `${pxH}px`;
   els.smartBox.classList.toggle('manual', state.manualGuideActive);
   els.smartBox.classList.toggle('balanced', visualState === 'balanced');
   els.smartBox.classList.toggle('muted', visualState === 'warn');
+
+  // Update inline SVG geometry in exact CSS pixels so corners & stroke never distort on iOS Safari
+  if (els.smartBoxSvg && els.sbCorner) {
+    const pad = 1.5;
+    const rad = Math.min(12, pxW * 0.14, pxH * 0.14);
+    const arm = Math.min(24, Math.max(12, Math.min(pxW, pxH) * 0.20));
+    const x0 = pad;
+    const y0 = pad;
+    const x1 = pxW - pad;
+    const y1 = pxH - pad;
+    const d = [
+      `M ${x0} ${y0 + arm} L ${x0} ${y0 + rad} Q ${x0} ${y0} ${x0 + rad} ${y0} L ${x0 + arm} ${y0}`,
+      `M ${x1 - arm} ${y0} L ${x1 - rad} ${y0} Q ${x1} ${y0} ${x1} ${y0 + rad} L ${x1} ${y0 + arm}`,
+      `M ${x1} ${y1 - arm} L ${x1} ${y1 - rad} Q ${x1} ${y1} ${x1 - rad} ${y1} L ${x1 - arm} ${y1}`,
+      `M ${x0 + arm} ${y1} L ${x0 + rad} ${y1} Q ${x0} ${y1} ${x0} ${y1 - rad} L ${x0} ${y1 - arm}`
+    ].join(' ');
+
+    els.smartBoxSvg.setAttribute('viewBox', `0 0 ${pxW} ${pxH}`);
+    els.smartBoxSvg.setAttribute('width', String(pxW));
+    els.smartBoxSvg.setAttribute('height', String(pxH));
+    for (const rEl of [els.sbHalo, els.sbBorder]) {
+      if (!rEl) continue;
+      rEl.setAttribute('x', String(x0));
+      rEl.setAttribute('y', String(y0));
+      rEl.setAttribute('width', String(Math.max(1, pxW - pad * 2)));
+      rEl.setAttribute('height', String(Math.max(1, pxH - pad * 2)));
+      rEl.setAttribute('rx', String(rad));
+      rEl.setAttribute('ry', String(rad));
+    }
+    const split = GRIDS[state.gridIdx] === 'Golden' ? 0.382 : 1 / 3;
+    if (els.sbV1) {
+      const vx1 = (pxW * split).toFixed(1);
+      const vx2 = (pxW * (1 - split)).toFixed(1);
+      const hy1 = (pxH * split).toFixed(1);
+      const hy2 = (pxH * (1 - split)).toFixed(1);
+      els.sbV1.setAttribute('x1', vx1); els.sbV1.setAttribute('x2', vx1);
+      els.sbV1.setAttribute('y1', String(pad)); els.sbV1.setAttribute('y2', String(y1));
+      els.sbV2.setAttribute('x1', vx2); els.sbV2.setAttribute('x2', vx2);
+      els.sbV2.setAttribute('y1', String(pad)); els.sbV2.setAttribute('y2', String(y1));
+      els.sbH1.setAttribute('y1', hy1); els.sbH1.setAttribute('y2', hy1);
+      els.sbH1.setAttribute('x1', String(pad)); els.sbH1.setAttribute('x2', String(x1));
+      els.sbH2.setAttribute('y1', hy2); els.sbH2.setAttribute('y2', hy2);
+      els.sbH2.setAttribute('x1', String(pad)); els.sbH2.setAttribute('x2', String(x1));
+    }
+    els.sbCornerHalo.setAttribute('d', d);
+    els.sbCorner.setAttribute('d', d);
+  }
 }
 
 function renderSubjectMarker(subject, visualState) {
@@ -1245,17 +1416,15 @@ function runCompositionTick() {
     els.scanReticle.classList.add('hidden');
   }
 
-  // Quiet aesthetic status pill (never shows numeric scores or bossy directions)
+  // Single subtle status indicator at the top (no duplicate label above zoom buttons)
   const pillText = nowBalanced ? 'Balanced' : (result.tone === 'balanced' ? 'Composing' : result.label);
   els.scanCoachPill.classList.remove('hidden');
   els.scanCoachText.textContent = pillText;
   els.scanCoachPill.classList.toggle('perfect', nowBalanced);
   els.scanCoachPill.classList.toggle('warn', visualState === 'warn');
 
-  els.frameCoachText.textContent = state.manualGuideActive && !nowBalanced && result.tone === 'neutral'
-    ? 'Drag guide gently to compose'
-    : pillText;
-  els.frameCoachText.className = `frame-coach-text${nowBalanced ? ' emerald' : visualState === 'warn' ? ' yellow' : ''}`;
+  els.frameCoachText.textContent = '';
+  els.frameCoachText.className = 'frame-coach-text';
 
   els.shutterBtn.classList.toggle('ready', nowBalanced);
 }
@@ -1349,6 +1518,7 @@ els.aspectBtn.addEventListener('click', () => {
   state.aspectIdx = (state.aspectIdx + 1) % ASPECT_RATIOS.length;
   els.aspectBtn.textContent = ASPECT_RATIOS[state.aspectIdx].label;
   cachedFaces = [];
+  cachedAIObjects = [];
   layoutViewfinder();
 });
 
@@ -1369,6 +1539,13 @@ els.scanBtn.addEventListener('click', () => {
   if (state.framingActive) {
     state.balancedFrames = 0;
     state.isBalanced = false;
+    els.frameCoachText.textContent = '';
+    els.smartBox.classList.remove('hidden');
+    renderGhostFrame(state.guideFrame, 'neutral');
+    els.scanCoachPill.classList.remove('hidden');
+    els.scanCoachText.textContent = 'Scanning scene';
+    els.scanCoachPill.classList.remove('perfect', 'warn');
+    ensureAIModelLoaded();
     runCompositionTick();
   } else {
     resetFramingUI();
@@ -1378,6 +1555,7 @@ els.scanBtn.addEventListener('click', () => {
 els.flipBtn.addEventListener('click', () => {
   state.facingMode = state.facingMode === 'environment' ? 'user' : 'environment';
   cachedFaces = [];
+  cachedAIObjects = [];
   state.lastSubjectPoint = null;
   state.balancedFrames = 0;
   state.isBalanced = false;
@@ -1391,6 +1569,7 @@ els.zoomStrip.addEventListener('click', (e) => {
   if (!pill) return;
   state.zoom = Number(pill.dataset.zoom);
   cachedFaces = [];
+  cachedAIObjects = [];
   applyTransform();
 });
 
@@ -1403,8 +1582,10 @@ els.smartFrameBtn.addEventListener('click', () => {
     state.balancedFrames = 0;
     state.isBalanced = false;
     els.smartFrameIcon.textContent = '✕';
+    els.frameCoachText.textContent = '';
     els.smartBox.classList.remove('hidden');
     renderGhostFrame(state.manualGuideFrame, 'neutral');
+    ensureAIModelLoaded();
     runCompositionTick();
   } else {
     resetFramingUI();

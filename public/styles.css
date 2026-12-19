@@ -305,74 +305,95 @@ html, body {
   touch-action: none;
 }
 
-/* Crisp Framed-style best-shot target frame (golden brackets, emerald when balanced) */
+/* Crisp SVG composition target frame (GPU-composited above iOS Safari video) */
 .smart-box {
   position: absolute;
-  border: 1.5px solid rgba(255, 214, 10, 0.48);
-  border-radius: 12px;
-  background: rgba(255, 214, 10, 0.04);
-  --bracket-color: #ffd60a;
-  --bracket-size: 24px;
-  --bracket-weight: 2.5px;
-  background-image:
-    linear-gradient(var(--bracket-color), var(--bracket-color)),
-    linear-gradient(var(--bracket-color), var(--bracket-color)),
-    linear-gradient(var(--bracket-color), var(--bracket-color)),
-    linear-gradient(var(--bracket-color), var(--bracket-color)),
-    linear-gradient(var(--bracket-color), var(--bracket-color)),
-    linear-gradient(var(--bracket-color), var(--bracket-color)),
-    linear-gradient(var(--bracket-color), var(--bracket-color)),
-    linear-gradient(var(--bracket-color), var(--bracket-color));
-  background-repeat: no-repeat;
-  background-size:
-    var(--bracket-size) var(--bracket-weight), var(--bracket-weight) var(--bracket-size),
-    var(--bracket-size) var(--bracket-weight), var(--bracket-weight) var(--bracket-size),
-    var(--bracket-size) var(--bracket-weight), var(--bracket-weight) var(--bracket-size),
-    var(--bracket-size) var(--bracket-weight), var(--bracket-weight) var(--bracket-size);
-  background-position:
-    left top, left top,
-    right top, right top,
-    left bottom, left bottom,
-    right bottom, right bottom;
-  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35), 0 0 14px rgba(0, 0, 0, 0.28);
-  z-index: 10;
+  border: none;
+  background: transparent;
+  z-index: 12;
   pointer-events: none;
-  opacity: 0.96;
+  opacity: 1;
+  transform: translateZ(0);
+  -webkit-transform: translateZ(0);
+  will-change: left, top, width, height;
   transition:
     left 0.16s ease-out,
     top 0.16s ease-out,
     width 0.16s ease-out,
     height 0.16s ease-out,
-    border-color 0.25s ease,
-    box-shadow 0.25s ease,
-    opacity 0.25s ease;
+    opacity 0.22s ease;
   touch-action: none;
+}
+
+.smart-box-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.frame-guide-halo {
+  fill: rgba(255, 214, 10, 0.04);
+  stroke: rgba(0, 0, 0, 0.45);
+  stroke-width: 2.5px;
+}
+
+.frame-guide-border {
+  fill: none;
+  stroke: rgba(255, 214, 10, 0.72);
+  stroke-width: 1.25px;
+}
+
+.frame-corner-halo {
+  fill: none;
+  stroke: rgba(0, 0, 0, 0.65);
+  stroke-width: 5px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.frame-corner {
+  fill: none;
+  stroke: #ffd60a;
+  stroke-width: 2.75px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.frame-thirds {
+  stroke: rgba(255, 255, 255, 0.22);
+  stroke-width: 0.75px;
 }
 
 .smart-box.manual {
   pointer-events: auto;
-  border-color: rgba(255, 214, 10, 0.65);
 }
 
 .smart-box.dragging {
   transition: none;
 }
 
-.smart-box.muted {
-  opacity: 0.72;
-  --bracket-color: rgba(255, 200, 110, 0.85);
-  border-color: rgba(255, 200, 110, 0.34);
+.smart-box.muted .frame-corner {
+  stroke: rgba(255, 206, 130, 0.90);
 }
 
-.smart-box.balanced {
-  opacity: 1;
-  --bracket-color: rgba(41, 217, 138, 0.98);
-  border-style: solid;
-  border-color: rgba(41, 217, 138, 0.50);
-  background-color: rgba(41, 217, 138, 0.05);
-  box-shadow:
-    0 0 24px rgba(41, 217, 138, 0.28),
-    inset 0 0 18px rgba(41, 217, 138, 0.10);
+.smart-box.muted .frame-guide-border {
+  stroke: rgba(255, 206, 130, 0.45);
+}
+
+.smart-box.balanced .frame-guide-halo {
+  fill: rgba(41, 217, 138, 0.07);
+}
+
+.smart-box.balanced .frame-guide-border {
+  stroke: rgba(41, 217, 138, 0.80);
+  stroke-width: 1.5px;
+}
+
+.smart-box.balanced .frame-corner {
+  stroke: #29d98a;
+  stroke-width: 3px;
+  filter: drop-shadow(0 0 6px rgba(41, 217, 138, 0.75));
 }
 
 .smart-handle {

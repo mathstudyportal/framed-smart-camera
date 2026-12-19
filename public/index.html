@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <title>Framed — Smart Camera</title>
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=20261219c" />
 </head>
 <body>
   <div id="app" class="camera-shell">
@@ -52,8 +52,18 @@
         <!-- Center Green Crosshair (when locked) -->
         <div id="centerCrosshair" class="center-crosshair hidden"></div>
 
-        <!-- Yellow Resizable Smart Frame -->
+        <!-- Suggested Composition Target Frame (crisp pixel-exact SVG overlay visible on all scenes) -->
         <div id="smartBox" class="smart-box hidden">
+          <svg id="smartBoxSvg" class="smart-box-svg" aria-hidden="true">
+            <rect id="sbHalo" class="frame-guide-halo" />
+            <rect id="sbBorder" class="frame-guide-border" />
+            <line id="sbV1" class="frame-thirds" />
+            <line id="sbV2" class="frame-thirds" />
+            <line id="sbH1" class="frame-thirds" />
+            <line id="sbH2" class="frame-thirds" />
+            <path id="sbCornerHalo" class="frame-corner-halo" />
+            <path id="sbCorner" class="frame-corner" />
+          </svg>
           <div id="smartBoxHandle" class="smart-handle"></div>
         </div>
 
@@ -175,6 +185,6 @@
     </div>
   </div>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=20261219c"></script>
 </body>
 </html>
