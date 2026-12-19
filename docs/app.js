@@ -396,10 +396,12 @@ function maybeDetectFacesAsync(W, H) {
 
 function isSkinPixel(r, g, b) {
   const y = 0.299 * r + 0.587 * g + 0.114 * b;
-  if (y < 38 || y > 244) return false;
+  if (y < 42 || y > 240) return false;
+  // Require real warm chroma separation so beige/gray indoor walls do not trigger
+  if (r - b < 22 || r < g + 8) return false;
   const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
   const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-  return cb >= 77 && cb <= 127 && cr >= 133 && cr <= 173;
+  return cb >= 80 && cb <= 125 && cr >= 135 && cr <= 170;
 }
 
 function findLargestConnectedComponent(active, cols, rows, weights) {
@@ -541,6 +543,117 @@ function computeSuggestedGhostFrame(subject, useGolden) {
   return { x, y, w: targetW, h: targetH };
 }
 
+function findBestCompositionWindow(salScores, cellEdge, cellL, cols, rows, useGolden) {
+  const r1 = useGolden ? 0.382 : 1 / 3;
+  const r2 = 1 - r1;
+  const powerPts = [
+    [r1, r1], [r2, r1],
+    [r1, r2], [r2, r2]
+  ];
+
+  // Candidate window sizes relative to live viewfinder (never zooms, purely guides!)
+  const scales = [0.46, 0.60, 0.74];
+  let best = null;
+
+  for (let si = 0; si < scales.length; si += 1) {
+    const s = scales[si];
+    const winW = Math.max(5, Math.round(cols * s));
+    const winH = Math.max(5, Math.round(rows * s));
+    const stepC = 2;
+    const stepR = 2;
+
+    for (let r0 = 0; r0 <= rows - winH; r0 += stepR) {
+      for (let c0 = 0; c0 <= cols - winW; c0 += stepC) {
+        let salIn = 0;
+        let salWeightedX = 0;
+        let salWeightedY = 0;
+        let borderSal = 0;
+        let borderCnt = 0;
+        let clippedBright = 0;
+        let clippedDark = 0;
+        let edgeIn = 0;
+        const total = winW * winH;
+
+        for (let r = r0; r < r0 + winH; r += 1) {
+          const onRowEdge = (r === r0 || r === r0 + winH - 1);
+          for (let c = c0; c < c0 + winW; c += 1) {
+            const idx = r * cols + c;
+            const sv = salScores[idx];
+            const lv = cellL[idx];
+            const ev = cellEdge[idx];
+
+            salIn += sv;
+            edgeIn += ev;
+            if (sv > 0.14) {
+              const rx = (c - c0 + 0.5) / winW;
+              const ry = (r - r0 + 0.5) / winH;
+              salWeightedX += rx * sv;
+              salWeightedY += ry * sv;
+            }
+            if (lv > 0.95) clippedBright += 1;
+            else if (lv < 0.05) clippedDark += 1;
+
+            if (onRowEdge || c === c0 || c === c0 + winW - 1) {
+              borderSal += sv;
+              borderCnt += 1;
+            }
+          }
+        }
+
+        const meanSal = salIn / total;
+        const meanBorder = borderSal / Math.max(1, borderCnt);
+        const clipPenalty = (clippedBright + clippedDark) / total;
+
+        // Saliency center inside candidate frame -> distance to nearest Thirds / Golden point
+        const cx = salIn > 0.01 ? (salWeightedX / salIn) : 0.5;
+        const cy = salIn > 0.01 ? (salWeightedY / salIn) : 0.5;
+        let minPowerDist = 1;
+        for (let pi = 0; pi < powerPts.length; pi += 1) {
+          const d = Math.hypot(cx - powerPts[pi][0], cy - powerPts[pi][1]);
+          if (d < minPowerDist) minPowerDist = d;
+        }
+        const thirdsScore = clamp(1 - minPowerDist / 0.42, 0, 1);
+
+        // Reward clean breathing room (avoid slicing right across the main subject's edges)
+        const cleanBorder = clamp(1 - (meanBorder / Math.max(0.05, meanSal * 1.45)), 0, 1);
+        // Reward gentle negative space (not 100% noisy clutter everywhere)
+        const calmSpace = clamp(1 - (edgeIn / total) / 0.18, 0, 1);
+        // Slight preference for balanced mid-size framing window
+        const sizePref = si === 1 ? 1.0 : (si === 0 ? 0.96 : 0.92);
+
+        const score = (
+          meanSal * 1.55 +
+          thirdsScore * 0.30 +
+          cleanBorder * 0.24 +
+          calmSpace * 0.12 -
+          clipPenalty * 0.45
+        ) * sizePref;
+
+        if (!best || score > best.score) {
+          best = {
+            score,
+            meanSal,
+            thirdsScore,
+            cleanBorder,
+            rect: {
+              x: c0 / cols,
+              y: r0 / rows,
+              w: winW / cols,
+              h: winH / rows
+            },
+            subjectPoint: {
+              x: clamp((c0 + cx * winW) / cols, 0.05, 0.95),
+              y: clamp((r0 + cy * winH) / rows, 0.05, 0.95)
+            }
+          };
+        }
+      }
+    }
+  }
+
+  return best;
+}
+
 function analyzeComposition() {
   const sample = sampleVisibleViewfinder();
   if (!sample) return null;
@@ -592,15 +705,19 @@ function analyzeComposition() {
   let leftSkin = 0; let leftCnt = 0; let leftSkinEdge = 0;
   let rightSkin = 0; let rightCnt = 0; let rightSkinEdge = 0;
   let skinEdgeSum = 0;
+  let skinLumaSum = 0;
 
   for (let y = 0; y < H; y += 1) {
     for (let x = 0; x < W; x += 1) {
       const idx = y * W + x;
       const isSkin = skinMask[idx];
       let g = 0;
-      if (isSkin && x > 0 && y > 0) {
-        g = Math.abs(luma[idx] - luma[idx - 1]) + Math.abs(luma[idx] - luma[idx - W]);
-        skinEdgeSum += g;
+      if (isSkin) {
+        skinLumaSum += luma[idx];
+        if (x > 0 && y > 0) {
+          g = Math.abs(luma[idx] - luma[idx - 1]) + Math.abs(luma[idx] - luma[idx - W]);
+          skinEdgeSum += g;
+        }
       }
       if (y < topBand) { topCnt += 1; topSkin += isSkin; topSkinEdge += g; }
       if (y >= botStart) { botCnt += 1; botSkin += isSkin; botSkinEdge += g; }
@@ -609,22 +726,45 @@ function analyzeComposition() {
     }
   }
 
+  // Count dark eye/brow/mouth feature pixels inside the skin region (at any zoom scale, handles wide eyes/lips!)
   const frameSkinRatio = skinPixelsTotal / totalPixels;
+  const meanSkinLuma = skinPixelsTotal > 0 ? skinLumaSum / skinPixelsTotal : 0.5;
+  let faceFeaturePixels = 0;
+  if (frameSkinRatio > 0.25) {
+    const rOuter = 12;
+    for (let y = 0; y < H; y += 2) {
+      const rowOff = y * W;
+      for (let x = 0; x < W; x += 2) {
+        const idx = rowOff + x;
+        if (skinMask[idx]) continue;
+        if (luma[idx] >= meanSkinLuma - 0.18) continue;
+        let skinHits = 0;
+        if (x >= rOuter && skinMask[idx - rOuter]) skinHits += 1;
+        if (x + rOuter < W && skinMask[idx + rOuter]) skinHits += 1;
+        if (y >= rOuter && skinMask[idx - rOuter * W]) skinHits += 1;
+        if (y + rOuter < H && skinMask[idx + rOuter * W]) skinHits += 1;
+        if (skinHits >= 2) faceFeaturePixels += 1;
+      }
+    }
+  }
+  const faceFeatureRatio = faceFeaturePixels / Math.max(1, totalPixels / 4);
   const skinEdgeMean = skinPixelsTotal > 0 ? skinEdgeSum / skinPixelsTotal : 0;
   const topSkinRatio = topSkin / Math.max(1, topCnt);
   const botSkinRatio = botSkin / Math.max(1, botCnt);
   const leftSkinRatio = leftSkin / Math.max(1, leftCnt);
   const rightSkinRatio = rightSkin / Math.max(1, rightCnt);
 
-  const topBleed = topSkinRatio > 0.22 && (topSkinEdge / Math.max(1, topSkin)) > 0.022;
-  const botBleed = botSkinRatio > 0.34 && (botSkinEdge / Math.max(1, botSkin)) > 0.026;
-  const leftBleed = leftSkinRatio > 0.22 && (leftSkinEdge / Math.max(1, leftSkin)) > 0.022;
-  const rightBleed = rightSkinRatio > 0.22 && (rightSkinEdge / Math.max(1, rightSkin)) > 0.022;
+  const topBleed = topSkinRatio > 0.36 && (topSkinEdge / Math.max(1, topSkin)) > 0.045;
+  const botBleed = botSkinRatio > 0.44 && (botSkinEdge / Math.max(1, botSkin)) > 0.048;
+  const leftBleed = leftSkinRatio > 0.36 && (leftSkinEdge / Math.max(1, leftSkin)) > 0.045;
+  const rightBleed = rightSkinRatio > 0.36 && (rightSkinEdge / Math.max(1, rightSkin)) > 0.045;
 
-  // Close-up textured skin bleeding into edges (e.g. face cropped across eyes/nose/chin)
+  // Only flag close-up face clipping when real dark eye/brow/mouth features sit inside edge-touching skin
   const severeFaceEdgeBleed =
-    (frameSkinRatio > 0.42 && skinEdgeMean > 0.032) ||
-    (frameSkinRatio > 0.14 && (topBleed || botBleed || leftBleed || rightBleed));
+    faceFeatureRatio >= 0.012 && (
+      (frameSkinRatio > 0.42 && skinEdgeMean > 0.036) ||
+      (frameSkinRatio > 0.24 && (topBleed || botBleed || leftBleed || rightBleed))
+    );
 
   // Build square-ish analysis grid (outer ring forms background model)
   const cols = 18;
@@ -747,53 +887,68 @@ function analyzeComposition() {
       isTooSmall = true;
     }
   } else {
-    // Signal 2: YCbCr skin-cluster portrait detection (filters out flat walls/doors)
+    // Signal 2: Compact high-contrast YCbCr skin-cluster portrait detection (rejects beige walls, wood & ISO noise)
     const skinActive = new Uint8Array(cellCount);
     const skinWeights = new Float32Array(cellCount);
     for (let i = 0; i < cellCount; i += 1) {
-      if (cellSkin[i] >= 0.34 && cellEdge[i] >= 0.018 && cellLVar[i] >= 0.0018) {
+      const bgDist = Math.hypot(cellR[i] - bgR, cellG[i] - bgG, cellB[i] - bgB);
+      const isDistinctFromWall = severeFaceEdgeBleed || bgDist >= 0.12;
+      if (cellSkin[i] >= 0.48 && cellEdge[i] >= 0.032 && cellLVar[i] >= 0.004 && isDistinctFromWall) {
         skinActive[i] = 1;
         skinWeights[i] = cellSkin[i] * (0.5 + cellEdge[i] * 8);
       }
     }
     const skinComp = findLargestConnectedComponent(skinActive, cols, rows, skinWeights);
-    if (skinComp && skinComp.cells >= 4) {
+    if (skinComp && skinComp.cells >= 6) {
       const r = skinComp.rect;
       const area = r.w * r.h;
       const aspect = r.w / Math.max(0.01, r.h);
-      if (aspect >= 0.35 && aspect <= 2.3) {
-        subject = {
-          kind: 'portrait',
-          rect: r,
-          centroidX: skinComp.centroidX,
-          centroidY: skinComp.centroidY,
-          confidence: clamp(skinComp.totalWeight / 8, 0.45, 0.90)
-        };
-
-        const touchesTop = skinComp.minR === 0 || r.y < COMPOSITION_LIMITS.portraitTopMargin;
-        const touchesLeft = skinComp.minC === 0 || r.x < COMPOSITION_LIMITS.portraitSideMargin;
-        const touchesRight = skinComp.maxC === cols - 1 || r.x + r.w > 1 - COMPOSITION_LIMITS.portraitSideMargin;
-        const compactBottomClip =
-          (skinComp.maxR === rows - 1 || r.y + r.h > 0.94) && (r.h <= 0.58 || botSkinRatio > 0.25);
-
-        if (touchesTop || touchesLeft || touchesRight || compactBottomClip) {
-          isClipped = true;
+      if (aspect >= 0.45 && aspect <= 1.85 && area >= 0.03 && (area <= 0.48 || severeFaceEdgeBleed)) {
+        // Confirm real facial feature variance inside cluster (not just textured wood/drywall)
+        let darkCells = 0;
+        let clusterCells = 0;
+        for (let cr = skinComp.minR; cr <= skinComp.maxR; cr += 1) {
+          for (let cc = skinComp.minC; cc <= skinComp.maxC; cc += 1) {
+            const idx = cr * cols + cc;
+            clusterCells += 1;
+            if (cellLVar[idx] >= 0.012) darkCells += 1;
+          }
         }
-        if (
-          area > COMPOSITION_LIMITS.portraitMaxArea ||
-          r.w > COMPOSITION_LIMITS.portraitMaxWidth ||
-          r.h > COMPOSITION_LIMITS.portraitMaxHeight
-        ) {
-          isOverCropped = true;
-        }
-        if (area < COMPOSITION_LIMITS.portraitMinArea) {
-          isTooSmall = true;
+        const hasFacialContrast = severeFaceEdgeBleed || darkCells >= Math.max(1, Math.floor(clusterCells * 0.10));
+
+        if (hasFacialContrast) {
+          subject = {
+            kind: 'portrait',
+            rect: r,
+            centroidX: skinComp.centroidX,
+            centroidY: skinComp.centroidY,
+            confidence: clamp(skinComp.totalWeight / 8, 0.48, 0.90)
+          };
+
+          const touchesTop = r.y < 0.045;
+          const touchesLeft = r.x < 0.04;
+          const touchesRight = r.x + r.w > 0.96;
+          const compactBottomClip = (r.y + r.h > 0.955) && r.h <= 0.56 && botSkinRatio > 0.36;
+
+          if (touchesTop || touchesLeft || touchesRight || compactBottomClip) {
+            isClipped = true;
+          }
+          if (
+            area > COMPOSITION_LIMITS.portraitMaxArea ||
+            r.w > COMPOSITION_LIMITS.portraitMaxWidth ||
+            r.h > COMPOSITION_LIMITS.portraitMaxHeight
+          ) {
+            isOverCropped = true;
+          }
+          if (area < COMPOSITION_LIMITS.portraitMinArea) {
+            isTooSmall = true;
+          }
         }
       }
     }
   }
 
-  // Signal 3: General saliency connected-component detector (landscapes, objects, architecture)
+  // Signal 3: General saliency map + sliding-window aesthetic best-shot finder
   const salScores = new Float32Array(cellCount);
   let salPeak = 0;
   let salSum = 0;
@@ -807,50 +962,55 @@ function analyzeComposition() {
     if (s > salPeak) salPeak = s;
   }
   const salMean = salSum / cellCount;
+  const useGolden = GRIDS[state.gridIdx] === 'Golden';
+  const hasRealContrast =
+    salPeak >= COMPOSITION_LIMITS.minSaliencyPeak &&
+    salPeak >= salMean * COMPOSITION_LIMITS.minSaliencyContrastRatio;
 
-  if (!subject && salPeak >= COMPOSITION_LIMITS.minSaliencyPeak && salPeak >= salMean * COMPOSITION_LIMITS.minSaliencyContrastRatio) {
+  let bestWindow = null;
+  if (!subject && hasRealContrast) {
+    bestWindow = findBestCompositionWindow(salScores, cellEdge, cellL, cols, rows, useGolden);
+
     const salActive = new Uint8Array(cellCount);
-    const thresh = Math.max(COMPOSITION_LIMITS.minSaliencyPeak * 0.68, salPeak * 0.56);
+    const thresh = Math.max(COMPOSITION_LIMITS.minSaliencyPeak * 0.72, salPeak * 0.60);
     for (let i = 0; i < cellCount; i += 1) {
-      if (salScores[i] >= thresh) {
-        salActive[i] = 1;
-      }
+      if (salScores[i] >= thresh) salActive[i] = 1;
     }
     const comp = findLargestConnectedComponent(salActive, cols, rows, salScores);
     if (comp && comp.cells >= 3) {
       const r = comp.rect;
       const area = r.w * r.h;
-      const margin = COMPOSITION_LIMITS.subjectMargin;
       subject = {
         kind: 'subject',
         rect: r,
         centroidX: comp.centroidX,
         centroidY: comp.centroidY,
-        confidence: clamp((salPeak - salMean) / 0.35, 0.35, 0.92)
+        confidence: clamp((salPeak - salMean) / 0.30, 0.38, 0.92)
       };
 
-      if (
-        comp.minC === 0 ||
-        comp.maxC === cols - 1 ||
-        comp.minR === 0 ||
-        comp.maxR === rows - 1 ||
-        r.x < margin ||
-        r.x + r.w > 1 - margin ||
-        r.y < margin ||
-        r.y + r.h > 1 - margin
-      ) {
+      // Only flag edge clipping on isolated subjects clearly sliced across outer top/left/right borders
+      // (wide rooms, walls, floors, and horizons naturally touch edges!)
+      const isIsolated = r.w < 0.62 && r.h < 0.68;
+      if (isIsolated && (r.x < 0.025 || r.x + r.w > 0.975 || r.y < 0.025)) {
         isClipped = true;
       }
-      if (
-        area > COMPOSITION_LIMITS.subjectMaxArea ||
-        r.w > COMPOSITION_LIMITS.subjectMaxWidth ||
-        r.h > COMPOSITION_LIMITS.subjectMaxHeight
-      ) {
+      if (isIsolated && r.y + r.h > 0.975 && r.h < 0.45) {
+        isClipped = true;
+      }
+      if (area > 0.66) {
         isOverCropped = true;
       }
       if (area < COMPOSITION_LIMITS.subjectMinArea) {
         isTooSmall = true;
       }
+    } else if (bestWindow) {
+      subject = {
+        kind: 'scene',
+        rect: bestWindow.rect,
+        centroidX: bestWindow.subjectPoint.x,
+        centroidY: bestWindow.subjectPoint.y,
+        confidence: clamp(bestWindow.meanSal / 0.25, 0.35, 0.85)
+      };
     }
   }
 
@@ -871,12 +1031,18 @@ function analyzeComposition() {
       }
     }
   }
-  const negativeSpaceCalmness = bgEdgeCnt > 0 ? clamp(1 - (bgEdgeSum / bgEdgeCnt) / 0.14, 0, 1) : 0.5;
+  const negativeSpaceCalmness = bgEdgeCnt > 0 ? clamp(1 - (bgEdgeSum / bgEdgeCnt) / 0.16, 0, 1) : 0.5;
 
-  const useGolden = GRIDS[state.gridIdx] === 'Golden';
-  const targetRect = state.manualGuideActive
-    ? state.manualGuideFrame
-    : computeSuggestedGhostFrame(subject, useGolden);
+  let targetRect;
+  if (state.manualGuideActive) {
+    targetRect = state.manualGuideFrame;
+  } else if (subject && subject.kind === 'portrait') {
+    targetRect = computeSuggestedGhostFrame(subject, useGolden);
+  } else if (bestWindow) {
+    targetRect = bestWindow.rect;
+  } else {
+    targetRect = computeSuggestedGhostFrame(subject, useGolden);
+  }
 
   // Evaluate alignment & balance score in live viewfinder space
   let alignmentDist = 1;
@@ -888,7 +1054,9 @@ function analyzeComposition() {
     const targetCY = targetRect.y + targetRect.h * 0.5;
     alignmentDist = Math.hypot(subject.centroidX - targetCX, subject.centroidY - targetCY);
 
-    const alignQuality = clamp(1 - alignmentDist / 0.28, 0, 1);
+    const alignQuality = bestWindow && subject.kind !== 'portrait'
+      ? Math.max(bestWindow.thirdsScore, clamp(1 - alignmentDist / 0.30, 0, 1))
+      : clamp(1 - alignmentDist / 0.28, 0, 1);
 
     const ix0 = Math.max(subject.rect.x, targetRect.x);
     const iy0 = Math.max(subject.rect.y, targetRect.y);
@@ -909,17 +1077,21 @@ function analyzeComposition() {
       horizonQuality * 0.08;
   }
 
+  const alignedOk = bestWindow && subject && subject.kind !== 'portrait'
+    ? (bestWindow.thirdsScore >= 0.55 || alignmentDist <= 0.18)
+    : (alignmentDist <= 0.115);
+
   const meetsBalance = Boolean(
     subject &&
-    subject.confidence >= 0.40 &&
+    subject.confidence >= 0.38 &&
     !isClipped &&
     !isOverCropped &&
     !isTooSmall &&
     !isUnderExposed &&
     !isOverExposed &&
-    alignmentDist <= 0.115 &&
-    fitScore >= 0.72 &&
-    compositionScore >= 0.80
+    alignedOk &&
+    fitScore >= 0.68 &&
+    compositionScore >= 0.74
   );
 
   // Subtle status label (zero numeric scores, zero bossy directional commands)
