@@ -471,16 +471,6 @@ function maybeDetectFacesAsync(W, H) {
     });
 }
 
-function isSkinPixel(r, g, b) {
-  const y = 0.299 * r + 0.587 * g + 0.114 * b;
-  if (y < 42 || y > 240) return false;
-  // Require real warm chroma separation so beige/gray indoor walls do not trigger
-  if (r - b < 22 || r < g + 8) return false;
-  const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
-  const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-  return cb >= 80 && cb <= 125 && cr >= 135 && cr <= 170;
-}
-
 function findLargestConnectedComponent(active, cols, rows, weights) {
   const visited = new Uint8Array(cols * rows);
   let best = null;
@@ -741,11 +731,9 @@ function analyzeComposition() {
   maybeDetectAIObjectsAsync(W, H);
 
   const luma = new Float32Array(totalPixels);
-  const skinMask = new Uint8Array(totalPixels);
   let sumL = 0;
   let highlights = 0;
   let shadows = 0;
-  let skinPixelsTotal = 0;
 
   for (let i = 0, p = 0; i < data.length; i += 4, p += 1) {
     const r = data[i];
@@ -756,10 +744,6 @@ function analyzeComposition() {
     sumL += l;
     if (l > 0.96) highlights += 1;
     else if (l < 0.04) shadows += 1;
-    if (isSkinPixel(r, g, b)) {
-      skinMask[p] = 1;
-      skinPixelsTotal += 1;
-    }
   }
 
   const avgL = sumL / totalPixels;
@@ -771,78 +755,6 @@ function analyzeComposition() {
   // Keep existing live telemetry readout accurate
   els.telShutter.textContent = `1/${clamp(Math.round(avgL * 1200), 30, 4000)}`;
   els.telIso.textContent = `ISO ${clamp(Math.round(50 / Math.max(0.12, avgL)), 25, 1600)}`;
-
-  // Edge-strip skin + detail check to catch extreme close-ups clipped across eyes/nose/cheeks
-  const topBand = Math.max(3, Math.round(H * 0.07));
-  const botStart = H - topBand;
-  const sideBand = Math.max(3, Math.round(W * 0.06));
-  const rightStart = W - sideBand;
-
-  let topSkin = 0; let topCnt = 0; let topSkinEdge = 0;
-  let botSkin = 0; let botCnt = 0; let botSkinEdge = 0;
-  let leftSkin = 0; let leftCnt = 0; let leftSkinEdge = 0;
-  let rightSkin = 0; let rightCnt = 0; let rightSkinEdge = 0;
-  let skinEdgeSum = 0;
-  let skinLumaSum = 0;
-
-  for (let y = 0; y < H; y += 1) {
-    for (let x = 0; x < W; x += 1) {
-      const idx = y * W + x;
-      const isSkin = skinMask[idx];
-      let g = 0;
-      if (isSkin) {
-        skinLumaSum += luma[idx];
-        if (x > 0 && y > 0) {
-          g = Math.abs(luma[idx] - luma[idx - 1]) + Math.abs(luma[idx] - luma[idx - W]);
-          skinEdgeSum += g;
-        }
-      }
-      if (y < topBand) { topCnt += 1; topSkin += isSkin; topSkinEdge += g; }
-      if (y >= botStart) { botCnt += 1; botSkin += isSkin; botSkinEdge += g; }
-      if (x < sideBand) { leftCnt += 1; leftSkin += isSkin; leftSkinEdge += g; }
-      if (x >= rightStart) { rightCnt += 1; rightSkin += isSkin; rightSkinEdge += g; }
-    }
-  }
-
-  // Count dark eye/brow/mouth feature pixels inside the skin region (at any zoom scale, handles wide eyes/lips!)
-  const frameSkinRatio = skinPixelsTotal / totalPixels;
-  const meanSkinLuma = skinPixelsTotal > 0 ? skinLumaSum / skinPixelsTotal : 0.5;
-  let faceFeaturePixels = 0;
-  if (frameSkinRatio > 0.25) {
-    const rOuter = 12;
-    for (let y = 0; y < H; y += 2) {
-      const rowOff = y * W;
-      for (let x = 0; x < W; x += 2) {
-        const idx = rowOff + x;
-        if (skinMask[idx]) continue;
-        if (luma[idx] >= meanSkinLuma - 0.18) continue;
-        let skinHits = 0;
-        if (x >= rOuter && skinMask[idx - rOuter]) skinHits += 1;
-        if (x + rOuter < W && skinMask[idx + rOuter]) skinHits += 1;
-        if (y >= rOuter && skinMask[idx - rOuter * W]) skinHits += 1;
-        if (y + rOuter < H && skinMask[idx + rOuter * W]) skinHits += 1;
-        if (skinHits >= 2) faceFeaturePixels += 1;
-      }
-    }
-  }
-  const faceFeatureRatio = faceFeaturePixels / Math.max(1, totalPixels / 4);
-  const skinEdgeMean = skinPixelsTotal > 0 ? skinEdgeSum / skinPixelsTotal : 0;
-  const topSkinRatio = topSkin / Math.max(1, topCnt);
-  const botSkinRatio = botSkin / Math.max(1, botCnt);
-  const leftSkinRatio = leftSkin / Math.max(1, leftCnt);
-  const rightSkinRatio = rightSkin / Math.max(1, rightCnt);
-
-  const topBleed = topSkinRatio > 0.36 && (topSkinEdge / Math.max(1, topSkin)) > 0.045;
-  const botBleed = botSkinRatio > 0.44 && (botSkinEdge / Math.max(1, botSkin)) > 0.048;
-  const leftBleed = leftSkinRatio > 0.36 && (leftSkinEdge / Math.max(1, leftSkin)) > 0.045;
-  const rightBleed = rightSkinRatio > 0.36 && (rightSkinEdge / Math.max(1, rightSkin)) > 0.045;
-
-  // Only flag close-up face clipping when real dark eye/brow/mouth features sit inside edge-touching skin
-  const severeFaceEdgeBleed =
-    faceFeatureRatio >= 0.012 && (
-      (frameSkinRatio > 0.42 && skinEdgeMean > 0.036) ||
-      (frameSkinRatio > 0.24 && (topBleed || botBleed || leftBleed || rightBleed))
-    );
 
   // Build square-ish analysis grid (outer ring forms background model)
   const cols = 18;
@@ -856,8 +768,6 @@ function analyzeComposition() {
   const cellB = new Float32Array(cellCount);
   const cellL = new Float32Array(cellCount);
   const cellEdge = new Float32Array(cellCount);
-  const cellSkin = new Float32Array(cellCount);
-  const cellLVar = new Float32Array(cellCount);
 
   let bgR = 0; let bgG = 0; let bgB = 0; let bgL = 0; let bgCnt = 0;
 
@@ -868,8 +778,8 @@ function analyzeComposition() {
       const x0 = Math.floor(c * bw);
       const x1 = Math.min(W, Math.floor((c + 1) * bw));
 
-      let sR = 0; let sG = 0; let sB = 0; let sL = 0; let sL2 = 0;
-      let sE = 0; let sSkin = 0; let cnt = 0;
+      let sR = 0; let sG = 0; let sB = 0; let sL = 0;
+      let sE = 0; let cnt = 0;
 
       for (let y = y0; y < y1; y += 1) {
         const rowOff = y * W;
@@ -881,8 +791,6 @@ function analyzeComposition() {
           sG += data[off + 1] / 255;
           sB += data[off + 2] / 255;
           sL += l;
-          sL2 += l * l;
-          sSkin += skinMask[p];
           if (x > 0 && y > 0) {
             sE += Math.abs(l - luma[p - 1]) + Math.abs(l - luma[p - W]);
           }
@@ -897,9 +805,7 @@ function analyzeComposition() {
       cellG[idx] = sG / cnt;
       cellB[idx] = sB / cnt;
       cellL[idx] = mL;
-      cellLVar[idx] = Math.max(0, sL2 / cnt - mL * mL);
       cellEdge[idx] = sE / cnt;
-      cellSkin[idx] = sSkin / cnt;
 
       if (r === 0 || r === rows - 1 || c === 0 || c === cols - 1) {
         bgR += cellR[idx];
@@ -916,12 +822,13 @@ function analyzeComposition() {
   bgB /= Math.max(1, bgCnt);
   bgL /= Math.max(1, bgCnt);
 
-  // Check native FaceDetector results first, then on-device COCO-SSD AI objects, then portrait skin cluster
+  // Use ONLY real AI detectors (FaceDetector / COCO-SSD) for subject clipping checks —
+  // never naive pixel skin-color heuristics that falsely fire on beige walls, ceilings, trees, or wood doors!
   const freshNativeFaces = (performance.now() - cachedFacesAt < 600) ? cachedFaces : [];
   const freshAIObjects = (performance.now() - cachedAIAt < 900) ? cachedAIObjects : [];
-  const aiPeople = freshAIObjects.filter((o) => o.class === 'person' && o.score >= 0.48);
+  const aiPeople = freshAIObjects.filter((o) => o.class === 'person' && o.score >= 0.55);
   const aiPrimaryObj = freshAIObjects
-    .filter((o) => o.score >= 0.50 && o.w * o.h >= 0.035 && o.w * o.h <= 0.72)
+    .filter((o) => o.score >= 0.52 && o.w * o.h >= 0.035 && o.w * o.h <= 0.72)
     .sort((a, b) => {
       const aBoost = a.class === 'person' ? 1.45 : 1.0;
       const bBoost = b.class === 'person' ? 1.45 : 1.0;
@@ -930,8 +837,8 @@ function analyzeComposition() {
 
   let subject = null;
   let aiLabelHint = null;
-  let isClipped = severeFaceEdgeBleed;
-  let isOverCropped = severeFaceEdgeBleed;
+  let isClipped = false;
+  let isOverCropped = false;
   let isTooSmall = false;
 
   if (freshNativeFaces.length > 0) {
@@ -988,7 +895,7 @@ function analyzeComposition() {
     aiLabelHint = aiPrimaryObj.class.charAt(0).toUpperCase() + aiPrimaryObj.class.slice(1);
 
     // Only flag clipping when a high-confidence AI person/object is truly cut off at the border
-    const checkClip = aiPrimaryObj.score >= 0.58;
+    const checkClip = aiPrimaryObj.score >= 0.65;
     if (checkClip) {
       if (isPerson) {
         if (aiPrimaryObj.y < 0.025 || aiPrimaryObj.x < 0.02 || aiPrimaryObj.x + aiPrimaryObj.w > 0.98) {
@@ -1004,7 +911,7 @@ function analyzeComposition() {
       }
     }
 
-    if (aiPeople.some((p) => p.score >= 0.60 && (p.y < 0.02 || p.x < 0.015 || p.x + p.w > 0.985))) {
+    if (aiPeople.some((p) => p.score >= 0.65 && (p.y < 0.02 || p.x < 0.015 || p.x + p.w > 0.985))) {
       isClipped = true;
     }
 
@@ -1013,66 +920,6 @@ function analyzeComposition() {
     }
     if (area < 0.04) {
       isTooSmall = true;
-    }
-  } else {
-    // Signal 2: Compact high-contrast YCbCr skin-cluster portrait detection (rejects beige walls, wood & ISO noise)
-    const skinActive = new Uint8Array(cellCount);
-    const skinWeights = new Float32Array(cellCount);
-    for (let i = 0; i < cellCount; i += 1) {
-      const bgDist = Math.hypot(cellR[i] - bgR, cellG[i] - bgG, cellB[i] - bgB);
-      const isDistinctFromWall = severeFaceEdgeBleed || bgDist >= 0.12;
-      if (cellSkin[i] >= 0.48 && cellEdge[i] >= 0.032 && cellLVar[i] >= 0.004 && isDistinctFromWall) {
-        skinActive[i] = 1;
-        skinWeights[i] = cellSkin[i] * (0.5 + cellEdge[i] * 8);
-      }
-    }
-    const skinComp = findLargestConnectedComponent(skinActive, cols, rows, skinWeights);
-    if (skinComp && skinComp.cells >= 6) {
-      const r = skinComp.rect;
-      const area = r.w * r.h;
-      const aspect = r.w / Math.max(0.01, r.h);
-      if (aspect >= 0.45 && aspect <= 1.85 && area >= 0.03 && (area <= 0.48 || severeFaceEdgeBleed)) {
-        // Confirm real facial feature variance inside cluster (not just textured wood/drywall)
-        let darkCells = 0;
-        let clusterCells = 0;
-        for (let cr = skinComp.minR; cr <= skinComp.maxR; cr += 1) {
-          for (let cc = skinComp.minC; cc <= skinComp.maxC; cc += 1) {
-            const idx = cr * cols + cc;
-            clusterCells += 1;
-            if (cellLVar[idx] >= 0.012) darkCells += 1;
-          }
-        }
-        const hasFacialContrast = severeFaceEdgeBleed || darkCells >= Math.max(1, Math.floor(clusterCells * 0.10));
-
-        if (hasFacialContrast) {
-          subject = {
-            kind: 'portrait',
-            rect: r,
-            centroidX: skinComp.centroidX,
-            centroidY: skinComp.centroidY,
-            confidence: clamp(skinComp.totalWeight / 8, 0.48, 0.90)
-          };
-
-          const touchesTop = r.y < 0.045;
-          const touchesLeft = r.x < 0.04;
-          const touchesRight = r.x + r.w > 0.96;
-          const compactBottomClip = (r.y + r.h > 0.955) && r.h <= 0.56 && botSkinRatio > 0.36;
-
-          if (touchesTop || touchesLeft || touchesRight || compactBottomClip) {
-            isClipped = true;
-          }
-          if (
-            area > COMPOSITION_LIMITS.portraitMaxArea ||
-            r.w > COMPOSITION_LIMITS.portraitMaxWidth ||
-            r.h > COMPOSITION_LIMITS.portraitMaxHeight
-          ) {
-            isOverCropped = true;
-          }
-          if (area < COMPOSITION_LIMITS.portraitMinArea) {
-            isTooSmall = true;
-          }
-        }
-      }
     }
   }
 
@@ -1217,10 +1064,7 @@ function analyzeComposition() {
   let label;
   let tone = 'neutral'; // neutral | warn | balanced
   if (!subject) {
-    if (severeFaceEdgeBleed) {
-      label = 'Edges tight';
-      tone = 'warn';
-    } else if (isUnderExposed) {
+    if (isUnderExposed) {
       label = 'Light too low';
       tone = 'warn';
     } else if (isOverExposed) {
