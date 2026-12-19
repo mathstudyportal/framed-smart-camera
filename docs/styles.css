@@ -107,34 +107,48 @@ html, body {
 .coach-pill {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 14px;
+  gap: 7px;
+  padding: 6px 14px;
   border-radius: 999px;
-  background: var(--glass);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid var(--border);
-  font-size: 13px;
-  font-weight: 700;
-  cursor: pointer;
+  background: rgba(18, 18, 22, 0.56);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  transition: background 0.25s ease, border-color 0.25s ease, color 0.25s ease, box-shadow 0.25s ease;
 }
 
 .coach-pill.perfect {
-  background: var(--emerald);
-  color: #000;
-  border-color: var(--emerald);
-  box-shadow: 0 0 16px rgba(41, 217, 138, 0.45);
+  background: rgba(41, 217, 138, 0.20);
+  color: #dffef0;
+  border-color: rgba(41, 217, 138, 0.62);
+  box-shadow: 0 0 18px rgba(41, 217, 138, 0.24);
+}
+
+.coach-pill.warn {
+  background: rgba(28, 24, 20, 0.62);
+  color: rgba(255, 232, 200, 0.9);
+  border-color: rgba(255, 206, 130, 0.34);
 }
 
 .coach-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
-  background: var(--emerald);
+  background: rgba(255, 255, 255, 0.55);
+  transition: background 0.25s ease, box-shadow 0.25s ease;
 }
 
 .coach-pill.perfect .coach-dot {
-  background: #000;
+  background: var(--emerald);
+  box-shadow: 0 0 8px rgba(41, 217, 138, 0.85);
+}
+
+.coach-pill.warn .coach-dot {
+  background: rgba(255, 206, 130, 0.8);
 }
 
 .stage-wrap {
@@ -222,18 +236,33 @@ html, body {
   background: rgba(255, 214, 10, 0.85);
 }
 
+/* Subtle live subject balance marker (whisper-quiet frosted dot) */
 .scan-reticle {
   position: absolute;
-  border: 2px solid var(--yellow);
-  border-radius: 8px;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  margin-top: -5px;
+  border: 1.5px solid rgba(255, 255, 255, 0.65);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.14);
   z-index: 9;
   pointer-events: none;
-  transition: all 0.14s ease-out;
+  opacity: 0.72;
+  transition: left 0.16s ease-out, top 0.16s ease-out, opacity 0.2s ease, border-color 0.25s ease, transform 0.2s ease;
 }
 
 .scan-reticle.perfect {
-  border-color: var(--emerald);
-  box-shadow: 0 0 12px rgba(41, 217, 138, 0.55);
+  border-color: rgba(41, 217, 138, 0.9);
+  background: rgba(41, 217, 138, 0.35);
+  box-shadow: 0 0 10px rgba(41, 217, 138, 0.55);
+  transform: scale(1.15);
+}
+
+.scan-reticle.clipped {
+  border-color: rgba(255, 185, 120, 0.65);
+  background: rgba(255, 185, 120, 0.12);
+  opacity: 0.45;
 }
 
 .center-crosshair {
@@ -276,25 +305,77 @@ html, body {
   touch-action: none;
 }
 
+/* Subtle aesthetic ghost composition target frame (corner brackets + whisper border) */
 .smart-box {
   position: absolute;
-  border: 2.5px solid var(--yellow);
-  border-radius: 10px;
-  background: rgba(255, 214, 10, 0.07);
-  z-index: 13;
+  border: 1px dashed rgba(255, 255, 255, 0.22);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.025);
+  --bracket-color: rgba(255, 255, 255, 0.62);
+  --bracket-size: 18px;
+  --bracket-weight: 1.5px;
+  background-image:
+    linear-gradient(var(--bracket-color), var(--bracket-color)),
+    linear-gradient(var(--bracket-color), var(--bracket-color)),
+    linear-gradient(var(--bracket-color), var(--bracket-color)),
+    linear-gradient(var(--bracket-color), var(--bracket-color)),
+    linear-gradient(var(--bracket-color), var(--bracket-color)),
+    linear-gradient(var(--bracket-color), var(--bracket-color)),
+    linear-gradient(var(--bracket-color), var(--bracket-color)),
+    linear-gradient(var(--bracket-color), var(--bracket-color));
+  background-repeat: no-repeat;
+  background-size:
+    var(--bracket-size) var(--bracket-weight), var(--bracket-weight) var(--bracket-size),
+    var(--bracket-size) var(--bracket-weight), var(--bracket-weight) var(--bracket-size),
+    var(--bracket-size) var(--bracket-weight), var(--bracket-weight) var(--bracket-size),
+    var(--bracket-size) var(--bracket-weight), var(--bracket-weight) var(--bracket-size);
+  background-position:
+    left top, left top,
+    right top, right top,
+    left bottom, left bottom,
+    right bottom, right bottom;
+  z-index: 10;
+  pointer-events: none;
+  opacity: 0.78;
+  transition:
+    left 0.16s ease-out,
+    top 0.16s ease-out,
+    width 0.16s ease-out,
+    height 0.16s ease-out,
+    border-color 0.25s ease,
+    box-shadow 0.25s ease,
+    opacity 0.25s ease;
   touch-action: none;
 }
 
+.smart-box.manual {
+  pointer-events: auto;
+  border-color: rgba(255, 255, 255, 0.30);
+}
+
+.smart-box.dragging {
+  transition: none;
+}
+
+.smart-box.muted {
+  opacity: 0.36;
+  --bracket-color: rgba(255, 224, 185, 0.55);
+  border-color: rgba(255, 224, 185, 0.18);
+}
+
+.smart-box.balanced {
+  opacity: 0.96;
+  --bracket-color: rgba(41, 217, 138, 0.92);
+  border-style: solid;
+  border-color: rgba(41, 217, 138, 0.35);
+  background-color: rgba(41, 217, 138, 0.04);
+  box-shadow:
+    0 0 22px rgba(41, 217, 138, 0.20),
+    inset 0 0 18px rgba(41, 217, 138, 0.08);
+}
+
 .smart-handle {
-  position: absolute;
-  right: -10px;
-  bottom: -10px;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--yellow);
-  border: 2px solid rgba(0, 0, 0, 0.45);
-  touch-action: none;
+  display: none;
 }
 
 .camera-notice {
@@ -339,14 +420,16 @@ html, body {
 }
 
 .frame-coach-text {
-  font-size: 13px;
-  font-weight: 600;
-  color: rgba(255, 255, 255, 0.9);
+  font-size: 12px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.68);
   text-align: center;
+  min-height: 16px;
+  transition: color 0.25s ease;
 }
 
-.frame-coach-text.yellow { color: var(--yellow); }
-.frame-coach-text.emerald { color: var(--emerald); }
+.frame-coach-text.yellow { color: rgba(255, 214, 150, 0.85); }
+.frame-coach-text.emerald { color: rgba(41, 217, 138, 0.92); }
 
 .zoom-strip {
   display: flex;
