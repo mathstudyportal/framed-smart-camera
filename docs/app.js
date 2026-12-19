@@ -1,15 +1,16 @@
 'use strict';
 
 const ASPECT_RATIOS = [
-  { label: '3:4', css: '3 / 4', ratio: 3 / 4 },
-  { label: '4:5', css: '4 / 5', ratio: 4 / 5 },
-  { label: '1:1', css: '1 / 1', ratio: 1 },
-  { label: '9:16', css: '9 / 16', ratio: 9 / 16 }
+  { label: '3:4', ratio: 3 / 4 },
+  { label: '4:5', ratio: 4 / 5 },
+  { label: '1:1', ratio: 1 },
+  { label: '9:16', ratio: 9 / 16 }
 ];
 
 const GRIDS = ['Thirds', 'Golden', 'Off'];
 
 const els = {
+  stageWrap: document.getElementById('stageWrap'),
   viewfinder: document.getElementById('viewfinder'),
   video: document.getElementById('videoEl'),
   demoCanvas: document.getElementById('demoCanvas'),
@@ -38,16 +39,23 @@ const els = {
   smartFrameBtn: document.getElementById('smartFrameBtn'),
   smartFrameIcon: document.getElementById('smartFrameIcon'),
   flashOverlay: document.getElementById('flashOverlay'),
-  previewModal: document.getElementById('previewModal'),
-  closePreviewBtn: document.getElementById('closePreviewBtn'),
-  specsToggle: document.getElementById('specsToggle'),
-  specsCard: document.getElementById('specsCard'),
-  previewImg: document.getElementById('previewImg'),
-  specsSub: document.getElementById('specsSub'),
-  downloadLink: document.getElementById('downloadLink'),
   telShutter: document.getElementById('telShutter'),
   telIso: document.getElementById('telIso'),
-  telEv: document.getElementById('telEv')
+  telEv: document.getElementById('telEv'),
+  editorModal: document.getElementById('editorModal'),
+  editorCanvas: document.getElementById('editorCanvas'),
+  looksRow: document.getElementById('looksRow'),
+  framesRow: document.getElementById('framesRow'),
+  adjBrightness: document.getElementById('adjBrightness'),
+  adjContrast: document.getElementById('adjContrast'),
+  adjSaturation: document.getElementById('adjSaturation'),
+  adjWarmth: document.getElementById('adjWarmth'),
+  fxGrain: document.getElementById('fxGrain'),
+  fxVignette: document.getElementById('fxVignette'),
+  dateStampToggle: document.getElementById('dateStampToggle'),
+  cancelEditorBtn: document.getElementById('cancelEditorBtn'),
+  resetEditorBtn: document.getElementById('resetEditorBtn'),
+  saveEditorBtn: document.getElementById('saveEditorBtn')
 };
 
 const state = {
@@ -58,20 +66,52 @@ const state = {
   stream: null,
   zoom: 1,
   baseZoom: 1,
-  isScanning: false,
-  lockPhase: 'idle', // idle | sizing | centering | framingUp | locked
-  box: { x: 0.30, y: 0.32, w: 0.40, h: 0.36 },
-  demoOffset: { x: 0, y: 0 },
   zoomTarget: { x: 0.5, y: 0.5 },
+  aiFindActive: false,
+  lockPhase: 'idle', // idle | sizing | aiGuiding | framingUp | locked
+  box: { x: 0.30, y: 0.32, w: 0.40, h: 0.36 },
   smoothSubj: null,
-  lastDetectedSubj: null,
-  lastShotUrl: null
+  aiCenteredFrames: 0,
+  demoOffset: { x: 0, y: 0 },
+  rawCaptureCanvas: null,
+  editor: {
+    look: 'original',
+    brightness: 0,
+    contrast: 0,
+    saturation: 0,
+    warmth: 0,
+    grain: 0,
+    vignette: 0,
+    frame: 'specs',
+    dateStamp: false
+  }
 };
 
 const workCanvas = document.createElement('canvas');
 workCanvas.width = 160;
 workCanvas.height = 120;
 const workCtx = workCanvas.getContext('2d', { willReadFrequently: true });
+
+// MARK: - Responsive Viewfinder Sizing (iOS Safari safe)
+
+function layoutViewfinder() {
+  const wrap = els.stageWrap.getBoundingClientRect();
+  if (!wrap.width || !wrap.height) return;
+  const ar = ASPECT_RATIOS[state.aspectIdx].ratio;
+  let w = wrap.width;
+  let h = w / ar;
+  if (h > wrap.height - 4) {
+    h = wrap.height - 4;
+    w = h * ar;
+  }
+  els.viewfinder.style.width = `${Math.floor(w)}px`;
+  els.viewfinder.style.height = `${Math.floor(h)}px`;
+  if (state.lockPhase === 'sizing' || state.lockPhase === 'aiGuiding') {
+    renderSmartBox();
+  }
+}
+
+window.addEventListener('resize', layoutViewfinder);
 
 // MARK: - Camera & Demo Scene
 
@@ -82,7 +122,7 @@ async function startCamera() {
   }
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    enableDemoScene('Camera API unavailable here — running interactive Demo Scene.');
+    enableDemoScene('Camera unavailable — Demo Scene active');
     return;
   }
 
@@ -90,7 +130,7 @@ async function startCamera() {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: {
-        facingMode: state.facingMode,
+        facingMode: { ideal: state.facingMode },
         width: { ideal: 1920 },
         height: { ideal: 1440 }
       }
@@ -98,15 +138,16 @@ async function startCamera() {
     state.stream = stream;
     state.usingDemoScene = false;
     els.video.srcObject = stream;
+    await els.video.play().catch(() => {});
     els.video.classList.remove('hidden');
     els.demoCanvas.classList.add('hidden');
     els.cameraNotice.classList.add('hidden');
     applyTransform();
-  } catch (err) {
+  } catch {
     enableDemoScene(
       location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1'
-        ? 'Live phone camera needs HTTPS — running interactive Demo Scene.'
-        : 'Camera permission denied — running interactive Demo Scene.'
+        ? 'Live camera needs HTTPS — Demo Scene active'
+        : 'Camera blocked — Demo Scene active'
     );
   }
 }
@@ -128,69 +169,89 @@ function renderDemoScene(ts) {
       c.height = 960;
     }
     const ctx = c.getContext('2d');
-    const t = ts * 0.0005;
+    const t = ts * 0.00045;
     const ox = Math.sin(t) * 14 + state.demoOffset.x;
     const oy = Math.cos(t * 0.8) * 6 + state.demoOffset.y;
 
-    // Golden-hour sky
     const sky = ctx.createLinearGradient(0, 0, 0, c.height * 0.68);
-    sky.addColorStop(0, '#1e3a5f');
-    sky.addColorStop(0.55, '#6b8cae');
+    sky.addColorStop(0, '#18304f');
+    sky.addColorStop(0.55, '#6889ac');
     sky.addColorStop(1, '#f3b05a');
     ctx.fillStyle = sky;
     ctx.fillRect(0, 0, c.width, c.height);
 
-    // Sun glow
-    const sunX = c.width * 0.68 + ox;
+    const sunX = c.width * 0.72 + ox;
     const sunY = c.height * 0.56 + oy;
-    const sun = ctx.createRadialGradient(sunX, sunY, 8, sunX, sunY, 160);
+    const sun = ctx.createRadialGradient(sunX, sunY, 8, sunX, sunY, 170);
     sun.addColorStop(0, 'rgba(255,248,220,0.95)');
-    sun.addColorStop(0.25, 'rgba(255,190,90,0.55)');
+    sun.addColorStop(0.28, 'rgba(255,190,90,0.55)');
     sun.addColorStop(1, 'rgba(255,160,60,0)');
     ctx.fillStyle = sun;
     ctx.fillRect(0, 0, c.width, c.height);
 
-    // Hilltop silhouette
-    ctx.fillStyle = '#1d241c';
+    ctx.fillStyle = '#1b221a';
     ctx.beginPath();
     ctx.moveTo(0, c.height);
-    ctx.lineTo(0, c.height * 0.67 + oy);
-    ctx.quadraticCurveTo(c.width * 0.34 + ox, c.height * 0.55 + oy, c.width * 0.60 + ox, c.height * 0.66 + oy);
+    ctx.lineTo(0, c.height * 0.68 + oy);
+    ctx.quadraticCurveTo(c.width * 0.34 + ox, c.height * 0.55 + oy, c.width * 0.62 + ox, c.height * 0.66 + oy);
     ctx.lineTo(c.width, c.height * 0.72 + oy);
     ctx.lineTo(c.width, c.height);
     ctx.closePath();
     ctx.fill();
 
-    // Distant subject on ridge (flag + person)
-    const fx = c.width * 0.38 + ox;
+    // Distant hilltop flag + hiker
+    const fx = c.width * 0.37 + ox;
     const fy = c.height * 0.59 + oy;
     ctx.strokeStyle = '#111';
     ctx.lineWidth = 3;
     ctx.beginPath();
     ctx.moveTo(fx, fy);
-    ctx.lineTo(fx, fy - 28);
+    ctx.lineTo(fx, fy - 30);
     ctx.stroke();
 
-    ctx.fillStyle = '#c83e3b';
-    ctx.fillRect(fx, fy - 28, 22, 13);
+    ctx.fillStyle = '#d63b38';
+    ctx.fillRect(fx, fy - 30, 24, 14);
 
-    // Hiker silhouette
     ctx.fillStyle = '#111';
     ctx.beginPath();
     ctx.arc(fx - 26, fy - 14, 5, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillRect(fx - 29, fy - 9, 6, 14);
+    ctx.fillRect(fx - 29, fy - 9, 6, 15);
   }
   requestAnimationFrame(renderDemoScene);
 }
 
+// MARK: - Zoom & Clamped Pan Transform
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
 function applyTransform() {
   const mirror = state.facingMode === 'user' && !state.usingDemoScene ? -1 : 1;
-  const ox = (0.5 - state.zoomTarget.x) * 100;
-  const oy = (0.5 - state.zoomTarget.y) * 100;
-  const tf = `scale(${state.zoom * mirror}, ${state.zoom}) translate(${ox}%, ${oy}%)`;
+  const z = clamp(state.zoom, 1, 8);
+  state.zoom = z;
+
+  const maxPan = 50 * (z - 1);
+  const tx = clamp((0.5 - state.zoomTarget.x) * 100 * z, -maxPan, maxPan);
+  const ty = clamp((0.5 - state.zoomTarget.y) * 100 * z, -maxPan, maxPan);
+
+  const tf = `translate(${tx}%, ${ty}%) scale(${z * mirror}, ${z})`;
   els.video.style.transform = tf;
   els.demoCanvas.style.transform = tf;
+
+  // Apply native hardware zoom if mobile browser supports it
+  if (state.stream) {
+    const track = state.stream.getVideoTracks()[0];
+    if (track && typeof track.getCapabilities === 'function') {
+      const caps = track.getCapabilities();
+      if (caps && caps.zoom) {
+        const hwZoom = clamp(z, caps.zoom.min || 1, caps.zoom.max || z);
+        track.applyConstraints({ advanced: [{ zoom: hwZoom }] }).catch(() => {});
+      }
+    }
+  }
+
   updateZoomStrip();
 }
 
@@ -210,173 +271,194 @@ function updateZoomStrip() {
   }
   if (closest) {
     closest.classList.add('active');
-    if (state.lockPhase === 'locked') {
+    if (Math.abs(state.zoom - Number(closest.dataset.zoom)) >= 0.15) {
       closest.textContent = `${state.zoom.toFixed(1)}×`;
     }
   }
 }
 
-// MARK: - Smart Scan (Auto Subject + Composition Coach)
+// MARK: - AI Saliency & Composition Finder (Yellow Box AI)
 
-function runAnalysisTick() {
-  if (!state.isScanning && state.lockPhase !== 'centering') return;
-
+function analyzeBestSubjectBox() {
   const src = state.usingDemoScene ? els.demoCanvas : els.video;
-  if (!state.usingDemoScene && (!els.video.videoWidth || els.video.readyState < 2)) return;
+  if (!state.usingDemoScene && (!els.video.videoWidth || els.video.readyState < 2)) {
+    return null;
+  }
 
   workCtx.drawImage(src, 0, 0, workCanvas.width, workCanvas.height);
   const img = workCtx.getImageData(0, 0, workCanvas.width, workCanvas.height);
   const data = img.data;
   const W = workCanvas.width;
   const H = workCanvas.height;
+  const total = W * H;
 
-  let totalLuma = 0;
-  let highlights = 0;
-  let shadows = 0;
-  const count = W * H;
+  const luma = new Float32Array(total);
+  const rArr = new Float32Array(total);
+  const gArr = new Float32Array(total);
+  const bArr = new Float32Array(total);
 
-  const lumaGrid = new Float32Array(count);
+  let sumL = 0;
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+
   for (let i = 0, p = 0; i < data.length; i += 4, p += 1) {
-    const l = (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) / 255;
-    lumaGrid[p] = l;
-    totalLuma += l;
-    if (l > 0.96) highlights += 1;
-    else if (l < 0.04) shadows += 1;
+    const r = data[i] / 255;
+    const g = data[i + 1] / 255;
+    const b = data[i + 2] / 255;
+    const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    rArr[p] = r;
+    gArr[p] = g;
+    bArr[p] = b;
+    luma[p] = l;
+    sumL += l;
+    sumR += r;
+    sumG += g;
+    sumB += b;
   }
 
-  const avgLuma = totalLuma / count;
-  const hiRatio = highlights / count;
-  const shRatio = shadows / count;
+  const avgL = sumL / total;
+  const avgR = sumR / total;
+  const avgG = sumG / total;
+  const avgB = sumB / total;
 
-  // Update telemetry strip
-  const iso = Math.max(25, Math.min(1600, Math.round(50 / Math.max(0.12, avgLuma))));
-  const shutter = Math.max(30, Math.min(4000, Math.round(avgLuma * 1200)));
-  els.telShutter.textContent = `1/${shutter}`;
-  els.telIso.textContent = `ISO ${iso}`;
+  // Update telemetry
+  els.telShutter.textContent = `1/${clamp(Math.round(avgL * 1200), 30, 4000)}`;
+  els.telIso.textContent = `ISO ${clamp(Math.round(50 / Math.max(0.12, avgL)), 25, 1600)}`;
 
-  if (state.isScanning) {
-    // 10x8 block edge-energy saliency to find the tight bounding box of the primary subject
-    const cols = 10;
-    const rows = 8;
-    const bw = Math.floor(W / cols);
-    const bh = Math.floor(H / rows);
-    const grid = new Float32Array(cols * rows);
-    let maxEnergy = 0.0001;
+  // 10x8 block center-surround color + luminance contrast + structure score
+  const cols = 10;
+  const rows = 8;
+  const bw = Math.floor(W / cols);
+  const bh = Math.floor(H / rows);
+  const scores = new Float32Array(cols * rows);
+  let maxScore = 0.0001;
 
-    for (let r = 0; r < rows; r += 1) {
-      for (let c = 0; c < cols; c += 1) {
-        let energy = 0;
-        for (let y = r * bh + 1; y < (r + 1) * bh - 1; y += 2) {
-          for (let x = c * bw + 1; x < (c + 1) * bw - 1; x += 2) {
-            const idx = y * W + x;
-            energy += Math.abs(lumaGrid[idx] - lumaGrid[idx - 1]) + Math.abs(lumaGrid[idx] - lumaGrid[idx - W]);
-          }
-        }
-        const cx = (c + 0.5) / cols;
-        const cy = (r + 0.5) / rows;
-        const distCenter = Math.hypot(cx - 0.5, cy - 0.5);
-        const weighted = energy * (1.15 - distCenter * 0.30);
-        grid[r * cols + c] = weighted;
-        if (weighted > maxEnergy) maxEnergy = weighted;
-      }
-    }
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      let blockL = 0;
+      let blockR = 0;
+      let blockG = 0;
+      let blockB = 0;
+      let grad = 0;
+      let cnt = 0;
 
-    let minC = cols;
-    let maxC = 0;
-    let minR = rows;
-    let maxR = 0;
-    const thresh = maxEnergy * 0.55;
-    for (let r = 0; r < rows; r += 1) {
-      for (let c = 0; c < cols; c += 1) {
-        if (grid[r * cols + c] >= thresh) {
-          if (c < minC) minC = c;
-          if (c > maxC) maxC = c;
-          if (r < minR) minR = r;
-          if (r > maxR) maxR = r;
+      for (let y = r * bh + 1; y < (r + 1) * bh - 1; y += 2) {
+        for (let x = c * bw + 1; x < (c + 1) * bw - 1; x += 2) {
+          const idx = y * W + x;
+          blockL += luma[idx];
+          blockR += rArr[idx];
+          blockG += gArr[idx];
+          blockB += bArr[idx];
+          grad += Math.abs(luma[idx] - luma[idx - 1]) + Math.abs(luma[idx] - luma[idx - W]);
+          cnt += 1;
         }
       }
-    }
 
-    const rawSubj = {
-      x: Math.max(0.04, minC / cols - 0.04),
-      y: Math.max(0.04, minR / rows - 0.04),
-      w: Math.max(0.18, Math.min(0.75, (maxC - minC + 1) / cols + 0.08)),
-      h: Math.max(0.18, Math.min(0.75, (maxR - minR + 1) / rows + 0.08))
+      if (cnt === 0) continue;
+      const mL = blockL / cnt;
+      const mR = blockR / cnt;
+      const mG = blockG / cnt;
+      const mB = blockB / cnt;
+
+      // Color/luminance distinctiveness from global scene + local edge structure
+      const colorDiff = Math.hypot(mR - avgR, mG - avgG, mB - avgB);
+      const lumaDiff = Math.abs(mL - avgL);
+      const edgeDensity = grad / cnt;
+
+      // Prefer Rule-of-Thirds & avoid extreme screen edges
+      const cx = (c + 0.5) / cols;
+      const cy = (r + 0.5) / rows;
+      const edgePenalty = (cx < 0.08 || cx > 0.92 || cy < 0.08 || cy > 0.92) ? 0.55 : 1.0;
+
+      const s = (colorDiff * 1.8 + lumaDiff * 1.1 + edgeDensity * 1.4) * edgePenalty;
+      scores[r * cols + c] = s;
+      if (s > maxScore) maxScore = s;
+    }
+  }
+
+  let minC = cols;
+  let maxC = 0;
+  let minR = rows;
+  let maxR = 0;
+  const thresh = maxScore * 0.62;
+
+  for (let r = 0; r < rows; r += 1) {
+    for (let c = 0; c < cols; c += 1) {
+      if (scores[r * cols + c] >= thresh) {
+        if (c < minC) minC = c;
+        if (c > maxC) maxC = c;
+        if (r < minR) minR = r;
+        if (r > maxR) maxR = r;
+      }
+    }
+  }
+
+  const raw = {
+    x: clamp(minC / cols - 0.04, 0.04, 0.78),
+    y: clamp(minR / rows - 0.04, 0.04, 0.78),
+    w: clamp((maxC - minC + 1) / cols + 0.08, 0.20, 0.65),
+    h: clamp((maxR - minR + 1) / rows + 0.08, 0.20, 0.65)
+  };
+
+  if (!state.smoothSubj) {
+    state.smoothSubj = { ...raw };
+  } else {
+    const a = 0.28;
+    state.smoothSubj = {
+      x: state.smoothSubj.x * (1 - a) + raw.x * a,
+      y: state.smoothSubj.y * (1 - a) + raw.y * a,
+      w: state.smoothSubj.w * (1 - a) + raw.w * a,
+      h: state.smoothSubj.h * (1 - a) + raw.h * a
     };
+  }
 
-    if (!state.smoothSubj) {
-      state.smoothSubj = { ...rawSubj };
-    } else {
-      const a = 0.25;
-      state.smoothSubj = {
-        x: state.smoothSubj.x * (1 - a) + rawSubj.x * a,
-        y: state.smoothSubj.y * (1 - a) + rawSubj.y * a,
-        w: state.smoothSubj.w * (1 - a) + rawSubj.w * a,
-        h: state.smoothSubj.h * (1 - a) + rawSubj.h * a
-      };
+  return { box: state.smoothSubj, avgL };
+}
+
+function runAITick() {
+  if (!state.aiFindActive && state.lockPhase !== 'aiGuiding') return;
+  const res = analyzeBestSubjectBox();
+  if (!res) return;
+
+  state.box = { ...res.box };
+  renderSmartBox();
+
+  const midX = state.box.x + state.box.w / 2;
+  const midY = state.box.y + state.box.h / 2;
+  const dx = midX - 0.5;
+  const dy = midY - 0.5;
+
+  const centered = Math.abs(dx) <= 0.11 && Math.abs(dy) <= 0.11;
+  if (centered) {
+    state.aiCenteredFrames += 1;
+    els.scanCoachText.textContent = 'Centered — locking shot...';
+    els.scanCoachPill.classList.add('perfect');
+    els.frameCoachText.textContent = 'Centered — framing up...';
+    els.frameCoachText.className = 'frame-coach-text emerald';
+
+    if (state.aiCenteredFrames >= 5) {
+      state.aiFindActive = false;
+      els.scanBtn.classList.remove('active-emerald');
+      els.scanCoachPill.classList.add('hidden');
+      triggerAutoZoom();
     }
+  } else {
+    state.aiCenteredFrames = 0;
+    const nudge = Math.abs(dx) >= Math.abs(dy)
+      ? (dx < 0 ? '← Move phone left to yellow box' : 'Move phone right to yellow box →')
+      : (dy < 0 ? '↑ Tilt phone up to yellow box' : 'Tilt phone down to yellow box ↓');
 
-    const subj = state.smoothSubj;
-    state.lastDetectedSubj = subj;
-
-    const rect = els.viewfinder.getBoundingClientRect();
-    els.scanReticle.classList.remove('hidden');
-    els.scanReticle.style.left = `${subj.x * rect.width}px`;
-    els.scanReticle.style.top = `${subj.y * rect.height}px`;
-    els.scanReticle.style.width = `${subj.w * rect.width}px`;
-    els.scanReticle.style.height = `${subj.h * rect.height}px`;
-
-    // Score composition against nearest Rule-of-Thirds point
-    const midX = subj.x + subj.w / 2;
-    const midY = subj.y + subj.h / 2;
-    const thirds = [
-      [1 / 3, 1 / 3],
-      [2 / 3, 1 / 3],
-      [1 / 3, 2 / 3],
-      [2 / 3, 2 / 3]
-    ];
-    let nearest = thirds[0];
-    let minDist = Infinity;
-    for (const pt of thirds) {
-      const d = Math.hypot(pt[0] - midX, pt[1] - midY);
-      if (d < minDist) {
-        minDist = d;
-        nearest = pt;
-      }
-    }
-
-    const lowLight = avgLuma < 0.20 || shRatio > 0.45;
-    const overExposed = avgLuma > 0.85 || hiRatio > 0.22;
-    const balanced = !lowLight && !overExposed;
-    const thirdsScore = Math.max(0, 60 * (1 - minDist / 0.45));
-    const totalScore = Math.min(100, Math.round(thirdsScore + (balanced ? 40 : 15)));
-    const isPerfect = totalScore >= 85 && balanced;
-
-    let msg = 'PERFECT FRAME — SHOOT';
-    if (!isPerfect) {
-      if (lowLight) msg = 'Low Light — Hold Steady';
-      else if (overExposed) msg = 'Overexposed — Lower Exposure';
-      else {
-        const dx = nearest[0] - midX;
-        const dy = nearest[1] - midY;
-        if (Math.abs(dx) >= Math.abs(dy)) {
-          msg = dx < -0.05 ? '← Move Left' : dx > 0.05 ? 'Move Right →' : 'Hold Steady';
-        } else {
-          msg = dy < -0.05 ? '↑ Tilt Up' : dy > 0.05 ? 'Tilt Down ↓' : 'Hold Steady';
-        }
-      }
-    }
-
-    els.scanCoachText.textContent = `${msg} · ${totalScore}`;
-    els.scanCoachPill.classList.toggle('perfect', isPerfect);
-    els.scanReticle.classList.toggle('perfect', isPerfect);
-    updateShutterGlow(isPerfect || state.lockPhase === 'locked');
+    els.scanCoachText.textContent = nudge;
+    els.scanCoachPill.classList.remove('perfect');
+    els.frameCoachText.textContent = nudge;
+    els.frameCoachText.className = 'frame-coach-text yellow';
   }
 }
 
-setInterval(runAnalysisTick, 80);
+setInterval(runAITick, 90);
 
-// MARK: - Smart Frame (Yellow Resizable Box + Center-Then-Auto-Zoom)
+// MARK: - Smart Box Rendering & Lock Flow
 
 function renderSmartBox() {
   const vf = els.viewfinder.getBoundingClientRect();
@@ -396,18 +478,24 @@ function setLockPhase(phase, coachMsg) {
     els.smartBox.classList.add('hidden');
     els.drawLayer.classList.add('hidden');
     els.centerCrosshair.classList.add('hidden');
+    els.smartBoxHandle.classList.remove('hidden');
     els.smartFrameIcon.textContent = '✨';
-    updateShutterGlow(state.isScanning && els.scanCoachPill.classList.contains('perfect'));
+    els.shutterBtn.classList.remove('ready');
   } else if (phase === 'sizing') {
     els.smartBox.classList.remove('hidden');
     els.drawLayer.classList.remove('hidden');
     els.centerCrosshair.classList.add('hidden');
+    els.smartBoxHandle.classList.remove('hidden');
     els.smartFrameIcon.textContent = '✕';
     renderSmartBox();
-  } else if (phase === 'centering') {
+  } else if (phase === 'aiGuiding') {
+    els.smartBox.classList.remove('hidden');
     els.drawLayer.classList.add('hidden');
+    els.centerCrosshair.classList.add('hidden');
+    els.smartBoxHandle.classList.add('hidden');
     els.frameCoachText.classList.add('yellow');
     els.smartFrameIcon.textContent = '✕';
+    renderSmartBox();
   } else if (phase === 'framingUp') {
     els.frameCoachText.classList.add('emerald');
   } else if (phase === 'locked') {
@@ -416,7 +504,7 @@ function setLockPhase(phase, coachMsg) {
     els.centerCrosshair.classList.remove('hidden');
     els.frameCoachText.classList.add('emerald');
     els.smartFrameIcon.textContent = '↺';
-    updateShutterGlow(true);
+    els.shutterBtn.classList.add('ready');
     if (navigator.vibrate) navigator.vibrate(25);
   }
 }
@@ -427,21 +515,20 @@ function lockDrawnBox() {
   const dx = midX - 0.5;
   const dy = midY - 0.5;
 
-  if (Math.abs(dx) <= 0.10 && Math.abs(dy) <= 0.10) {
+  if (Math.abs(dx) <= 0.11 && Math.abs(dy) <= 0.11) {
     triggerAutoZoom();
     return;
   }
 
   const nudge = Math.abs(dx) >= Math.abs(dy)
-    ? (dx < 0 ? 'Move your phone left' : 'Move your phone right')
-    : (dy < 0 ? 'Tilt your phone up' : 'Tilt your phone down');
-  setLockPhase('centering', nudge);
+    ? (dx < 0 ? '← Move phone left' : 'Move phone right →')
+    : (dy < 0 ? '↑ Tilt phone up' : 'Tilt phone down ↓');
+  setLockPhase('aiGuiding', nudge);
 
-  // Smoothly auto-center demo or nudge user; after centering, auto-zooms!
   setTimeout(() => {
-    if (state.lockPhase !== 'centering') return;
+    if (state.lockPhase !== 'aiGuiding') return;
     triggerAutoZoom();
-  }, 900);
+  }, 850);
 }
 
 function triggerAutoZoom() {
@@ -450,24 +537,53 @@ function triggerAutoZoom() {
   const midY = state.box.y + state.box.h / 2;
   state.zoomTarget = { x: midX, y: midY };
 
-  const mult = Math.min(1 / Math.max(0.10, state.box.w), 1 / Math.max(0.10, state.box.h));
+  const mult = Math.min(1 / Math.max(0.12, state.box.w), 1 / Math.max(0.12, state.box.h));
   state.baseZoom = state.zoom;
-  state.zoom = Math.max(1, Math.min(8, state.zoom * mult));
+  state.zoom = clamp(state.zoom * mult, 1, 8);
   applyTransform();
 
   setTimeout(() => {
     if (state.lockPhase !== 'framingUp') return;
-    setLockPhase('locked', 'Perfect shot framed — Shoot');
-  }, 320);
+    setLockPhase('locked', 'Perfect Shot — Press Shutter');
+  }, 300);
 }
 
-function updateShutterGlow(ready) {
-  els.shutterBtn.classList.toggle('ready', Boolean(ready));
-}
+// MARK: - Pinch-to-Zoom & Box Drag/Resize Gestures
 
-// Pointer gestures for moving, resizing, and drawing the yellow box
+(function setupPinchAndWheelZoom() {
+  let pinchStartDist = 0;
+  let pinchStartZoom = 1;
+
+  function dist(t1, t2) {
+    return Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+  }
+
+  els.viewfinder.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2) {
+      pinchStartDist = dist(e.touches[0], e.touches[1]);
+      pinchStartZoom = state.zoom;
+    }
+  }, { passive: true });
+
+  els.viewfinder.addEventListener('touchmove', (e) => {
+    if (e.touches.length === 2 && pinchStartDist > 0) {
+      const ratio = dist(e.touches[0], e.touches[1]) / pinchStartDist;
+      state.zoom = clamp(pinchStartZoom * ratio, 1, 8);
+      applyTransform();
+    }
+  }, { passive: true });
+
+  els.viewfinder.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.2 : -0.2;
+    state.zoom = clamp(state.zoom + delta, 1, 8);
+    if (state.zoom === 1) state.zoomTarget = { x: 0.5, y: 0.5 };
+    applyTransform();
+  }, { passive: false });
+})();
+
 (function setupBoxGestures() {
-  let mode = null; // 'move' | 'resize' | 'draw'
+  let mode = null;
   let startX = 0;
   let startY = 0;
   let startBox = null;
@@ -475,10 +591,8 @@ function updateShutterGlow(ready) {
   function toNorm(clientX, clientY) {
     const rect = els.viewfinder.getBoundingClientRect();
     return {
-      x: Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)),
-      y: Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)),
-      w: rect.width,
-      h: rect.height
+      x: clamp((clientX - rect.left) / rect.width, 0, 1),
+      y: clamp((clientY - rect.top) / rect.height, 0, 1)
     };
   }
 
@@ -519,14 +633,14 @@ function updateShutterGlow(ready) {
     if (mode === 'move') {
       const dx = (e.clientX - startX) / vf.width;
       const dy = (e.clientY - startY) / vf.height;
-      state.box.x = Math.max(0.02, Math.min(0.98 - startBox.w, startBox.x + dx));
-      state.box.y = Math.max(0.02, Math.min(0.98 - startBox.h, startBox.y + dy));
+      state.box.x = clamp(startBox.x + dx, 0.02, 0.98 - startBox.w);
+      state.box.y = clamp(startBox.y + dy, 0.02, 0.98 - startBox.h);
       renderSmartBox();
     } else if (mode === 'resize') {
       const dx = (e.clientX - startX) / vf.width;
       const dy = (e.clientY - startY) / vf.height;
-      state.box.w = Math.max(0.08, Math.min(0.96 - startBox.x, startBox.w + dx));
-      state.box.h = Math.max(0.08, Math.min(0.96 - startBox.y, startBox.h + dy));
+      state.box.w = clamp(startBox.w + dx, 0.08, 0.96 - startBox.x);
+      state.box.h = clamp(startBox.h + dy, 0.08, 0.96 - startBox.y);
       renderSmartBox();
     } else if (mode === 'draw') {
       const pt = toNorm(e.clientX, e.clientY);
@@ -549,14 +663,12 @@ function updateShutterGlow(ready) {
   });
 })();
 
-// MARK: - Controls & Capture
+// MARK: - Top & Bottom Controls
 
 els.aspectBtn.addEventListener('click', () => {
   state.aspectIdx = (state.aspectIdx + 1) % ASPECT_RATIOS.length;
-  const ar = ASPECT_RATIOS[state.aspectIdx];
-  els.aspectBtn.textContent = ar.label;
-  els.viewfinder.style.aspectRatio = ar.css;
-  if (state.lockPhase === 'sizing') renderSmartBox();
+  els.aspectBtn.textContent = ASPECT_RATIOS[state.aspectIdx].label;
+  layoutViewfinder();
 });
 
 els.gridBtn.addEventListener('click', () => {
@@ -568,37 +680,26 @@ els.gridBtn.addEventListener('click', () => {
 });
 
 els.scanBtn.addEventListener('click', () => {
-  state.isScanning = !state.isScanning;
-  els.scanBtn.classList.toggle('active-emerald', state.isScanning);
-  els.scanCoachPill.classList.toggle('hidden', !state.isScanning);
-  clearTimeout(state.autoSelectTimer);
-  if (state.isScanning) {
-    els.frameCoachText.textContent = 'Scanning for the best shot...';
-    state.autoSelectTimer = setTimeout(() => {
-      if (!state.isScanning || !state.lastDetectedSubj) return;
-      state.box = { ...state.lastDetectedSubj };
-      state.isScanning = false;
-      els.scanBtn.classList.remove('active-emerald');
-      els.scanCoachPill.classList.add('hidden');
-      els.scanReticle.classList.add('hidden');
-      triggerAutoZoom();
-    }, 1400);
-  } else {
+  state.aiFindActive = !state.aiFindActive;
+  els.scanBtn.classList.toggle('active-emerald', state.aiFindActive);
+  els.scanCoachPill.classList.toggle('hidden', !state.aiFindActive);
+
+  if (state.aiFindActive) {
     state.smoothSubj = null;
-    state.lastDetectedSubj = null;
-    els.scanReticle.classList.add('hidden');
-    updateShutterGlow(state.lockPhase === 'locked');
+    state.aiCenteredFrames = 0;
+    setLockPhase('aiGuiding', 'AI finding best shot...');
+  } else {
+    setLockPhase('idle', 'Tap ✨ to box a subject, or Find Shot to auto-frame');
   }
 });
 
+// Tapping the coach pill immediately zooms into the AI yellow box
 els.scanCoachPill.addEventListener('click', () => {
-  if (!state.isScanning || !state.lastDetectedSubj) return;
-  state.box = { ...state.lastDetectedSubj };
-  state.isScanning = false;
+  if (!state.aiFindActive) return;
+  state.aiFindActive = false;
   els.scanBtn.classList.remove('active-emerald');
   els.scanCoachPill.classList.add('hidden');
-  els.scanReticle.classList.add('hidden');
-  lockDrawnBox();
+  triggerAutoZoom();
 });
 
 els.flipBtn.addEventListener('click', () => {
@@ -612,10 +713,15 @@ els.zoomStrip.addEventListener('click', (e) => {
   const pill = e.target.closest('.zoom-pill');
   if (!pill) return;
   state.zoom = Number(pill.dataset.zoom);
+  if (state.zoom === 1) state.zoomTarget = { x: 0.5, y: 0.5 };
   applyTransform();
 });
 
 els.smartFrameBtn.addEventListener('click', () => {
+  state.aiFindActive = false;
+  els.scanBtn.classList.remove('active-emerald');
+  els.scanCoachPill.classList.add('hidden');
+
   if (state.lockPhase === 'idle') {
     state.box = { x: 0.30, y: 0.32, w: 0.40, h: 0.36 };
     setLockPhase('sizing', 'Size the frame. It locks when you let go.');
@@ -623,13 +729,15 @@ els.smartFrameBtn.addEventListener('click', () => {
     state.zoom = state.baseZoom;
     state.zoomTarget = { x: 0.5, y: 0.5 };
     applyTransform();
-    setLockPhase('idle', 'Tap ✨ to frame a subject, or Scan to auto-select');
+    setLockPhase('idle', 'Tap ✨ to box a subject, or Find Shot to auto-frame');
   } else {
     state.zoomTarget = { x: 0.5, y: 0.5 };
     applyTransform();
-    setLockPhase('idle', 'Tap ✨ to frame a subject, or Scan to auto-select');
+    setLockPhase('idle', 'Tap ✨ to box a subject, or Find Shot to auto-frame');
   }
 });
+
+// MARK: - Capture & Framed Post-Capture Editor
 
 els.shutterBtn.addEventListener('click', () => {
   els.flashOverlay.classList.remove('hidden');
@@ -643,19 +751,18 @@ els.shutterBtn.addEventListener('click', () => {
   const ar = ASPECT_RATIOS[state.aspectIdx].ratio;
   const outW = 1200;
   const outH = Math.round(outW / ar);
-  const outCanvas = document.createElement('canvas');
-  outCanvas.width = outW;
-  outCanvas.height = outH;
-  const ctx = outCanvas.getContext('2d');
+  const cap = document.createElement('canvas');
+  cap.width = outW;
+  cap.height = outH;
+  const ctx = cap.getContext('2d');
 
-  // Center crop + zoomTarget pan + zoom crop
   const cropW = srcW / state.zoom;
   const cropH = Math.min(srcH / state.zoom, cropW / ar);
   const finalCropW = cropH * ar;
-  const targetCenterX = state.zoomTarget.x * srcW;
-  const targetCenterY = state.zoomTarget.y * srcH;
-  const sx = Math.max(0, Math.min(srcW - finalCropW, targetCenterX - finalCropW / 2));
-  const sy = Math.max(0, Math.min(srcH - cropH, targetCenterY - cropH / 2));
+  const cx = state.zoomTarget.x * srcW;
+  const cy = state.zoomTarget.y * srcH;
+  const sx = clamp(cx - finalCropW / 2, 0, srcW - finalCropW);
+  const sy = clamp(cy - cropH / 2, 0, srcH - cropH);
 
   ctx.save();
   if (state.facingMode === 'user' && !state.usingDemoScene) {
@@ -665,37 +772,196 @@ els.shutterBtn.addEventListener('click', () => {
   ctx.drawImage(src, sx, sy, finalCropW, cropH, 0, 0, outW, outH);
   ctx.restore();
 
-  const dataUrl = outCanvas.toDataURL('image/jpeg', 0.92);
-  state.lastShotUrl = dataUrl;
-  els.thumbImg.src = dataUrl;
+  state.rawCaptureCanvas = cap;
+  const thumbUrl = cap.toDataURL('image/jpeg', 0.8);
+  els.thumbImg.src = thumbUrl;
   els.thumbImg.classList.remove('hidden');
   els.thumbPlaceholder.classList.add('hidden');
-  els.previewImg.src = dataUrl;
-  els.downloadLink.href = dataUrl;
-  els.specsSub.textContent = `${els.telShutter.textContent} · ${els.telIso.textContent} · ${els.telEv.textContent}`;
+
+  openEditor();
 });
 
 els.thumbBtn.addEventListener('click', () => {
-  if (!state.lastShotUrl) return;
-  els.previewModal.classList.remove('hidden');
+  if (state.rawCaptureCanvas) openEditor();
 });
 
-els.closePreviewBtn.addEventListener('click', () => {
-  els.previewModal.classList.add('hidden');
+function openEditor() {
+  els.editorModal.classList.remove('hidden');
+  renderEditor();
+}
+
+function renderEditor() {
+  const src = state.rawCaptureCanvas;
+  if (!src) return;
+
+  const ed = state.editor;
+  const frameType = ed.frame;
+  const padSide = frameType === 'none' ? 0 : 48;
+  const padTop = frameType === 'none' ? 0 : 48;
+  const padBottom = frameType === 'specs' ? 140 : frameType === 'none' ? 0 : 72;
+
+  const canvas = els.editorCanvas;
+  canvas.width = src.width + padSide * 2;
+  canvas.height = src.height + padTop + padBottom;
+  const ctx = canvas.getContext('2d');
+
+  // Frame background
+  if (frameType === 'white' || frameType === 'specs') ctx.fillStyle = '#ffffff';
+  else if (frameType === 'paper') ctx.fillStyle = '#f4efe6';
+  else if (frameType === 'black' || frameType === 'negative') ctx.fillStyle = '#0d0d10';
+  else ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Apply Look + Adjust filters
+  let bri = 100 + ed.brightness;
+  let con = 100 + ed.contrast;
+  let sat = 100 + ed.saturation;
+  let sep = 0;
+  let hue = 0;
+
+  if (ed.look === 'cine') { con += 14; sat -= 15; }
+  else if (ed.look === 'honey') { bri += 5; sat += 18; sep += 22; }
+  else if (ed.look === 'sienna') { con += 10; sep += 35; sat -= 10; }
+  else if (ed.look === 'vivid') { con += 12; sat += 35; }
+  else if (ed.look === 'mono') { sat = 0; con += 16; }
+
+  if (ed.warmth > 0) sep += ed.warmth * 0.9;
+  else if (ed.warmth < 0) hue = ed.warmth * 0.6;
+
+  ctx.save();
+  ctx.filter = `brightness(${bri}%) contrast(${con}%) saturate(${sat}%) sepia(${sep}%) hue-rotate(${hue}deg)`;
+  ctx.drawImage(src, padSide, padTop);
+  ctx.restore();
+
+  // Vignette
+  if (ed.vignette > 0) {
+    const grad = ctx.createRadialGradient(
+      padSide + src.width / 2,
+      padTop + src.height / 2,
+      src.width * 0.28,
+      padSide + src.width / 2,
+      padTop + src.height / 2,
+      src.width * 0.78
+    );
+    grad.addColorStop(0, 'rgba(0,0,0,0)');
+    grad.addColorStop(1, `rgba(0,0,0,${ed.vignette / 100})`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(padSide, padTop, src.width, src.height);
+  }
+
+  // Specs text
+  if (frameType === 'specs') {
+    ctx.fillStyle = '#222222';
+    ctx.textAlign = 'center';
+    ctx.font = '600 28px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText('Shot on Framed Web', canvas.width / 2, padTop + src.height + 58);
+
+    ctx.fillStyle = '#666666';
+    ctx.font = '500 22px ui-monospace, Menlo, monospace';
+    ctx.fillText(
+      `${els.telShutter.textContent}  ·  ${els.telIso.textContent}  ·  ${els.telEv.textContent}`,
+      canvas.width / 2,
+      padTop + src.height + 98
+    );
+  }
+
+  if (ed.dateStamp) {
+    const d = new Date();
+    const stamp = `'${String(d.getFullYear()).slice(-2)} ${String(d.getMonth() + 1).padStart(2, '0')} ${String(d.getDate()).padStart(2, '0')}`;
+    ctx.fillStyle = '#ff9f0a';
+    ctx.textAlign = 'right';
+    ctx.font = 'bold 28px ui-monospace, Menlo, monospace';
+    ctx.fillText(stamp, padSide + src.width - 24, padTop + src.height - 24);
+  }
+}
+
+// Editor Tab & Control Listeners
+document.querySelectorAll('.tab-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+    document.querySelectorAll('.tab-content').forEach((c) => c.classList.add('hidden'));
+    btn.classList.add('active');
+    document.getElementById(`tab-${btn.dataset.tab}`).classList.remove('hidden');
+  });
 });
 
-els.specsToggle.addEventListener('change', () => {
-  els.specsCard.classList.toggle('no-border', !els.specsToggle.checked);
-  document.getElementById('specsMeta').classList.toggle('hidden', !els.specsToggle.checked);
+els.looksRow.addEventListener('click', (e) => {
+  const chip = e.target.closest('.preset-chip');
+  if (!chip) return;
+  els.looksRow.querySelectorAll('.preset-chip').forEach((c) => c.classList.remove('active'));
+  chip.classList.add('active');
+  state.editor.look = chip.dataset.look;
+  renderEditor();
 });
 
-// Horizon level via DeviceOrientation on mobile
+els.framesRow.addEventListener('click', (e) => {
+  const chip = e.target.closest('.preset-chip');
+  if (!chip) return;
+  els.framesRow.querySelectorAll('.preset-chip').forEach((c) => c.classList.remove('active'));
+  chip.classList.add('active');
+  state.editor.frame = chip.dataset.frame;
+  renderEditor();
+});
+
+[els.adjBrightness, els.adjContrast, els.adjSaturation, els.adjWarmth, els.fxGrain, els.fxVignette].forEach((input) => {
+  input.addEventListener('input', () => {
+    state.editor.brightness = Number(els.adjBrightness.value);
+    state.editor.contrast = Number(els.adjContrast.value);
+    state.editor.saturation = Number(els.adjSaturation.value);
+    state.editor.warmth = Number(els.adjWarmth.value);
+    state.editor.grain = Number(els.fxGrain.value);
+    state.editor.vignette = Number(els.fxVignette.value);
+    renderEditor();
+  });
+});
+
+els.dateStampToggle.addEventListener('change', () => {
+  state.editor.dateStamp = els.dateStampToggle.checked;
+  renderEditor();
+});
+
+els.cancelEditorBtn.addEventListener('click', () => {
+  els.editorModal.classList.add('hidden');
+});
+
+els.resetEditorBtn.addEventListener('click', () => {
+  state.editor = {
+    look: 'original',
+    brightness: 0,
+    contrast: 0,
+    saturation: 0,
+    warmth: 0,
+    grain: 0,
+    vignette: 0,
+    frame: 'specs',
+    dateStamp: false
+  };
+  els.adjBrightness.value = 0;
+  els.adjContrast.value = 0;
+  els.adjSaturation.value = 0;
+  els.adjWarmth.value = 0;
+  els.fxGrain.value = 0;
+  els.fxVignette.value = 0;
+  els.dateStampToggle.checked = false;
+  renderEditor();
+});
+
+els.saveEditorBtn.addEventListener('click', () => {
+  const url = els.editorCanvas.toDataURL('image/jpeg', 0.94);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `framed-${Date.now()}.jpg`;
+  a.click();
+});
+
+// Horizon level via DeviceOrientation
 window.addEventListener('deviceorientation', (e) => {
   if (typeof e.gamma !== 'number') return;
-  const roll = Math.max(-25, Math.min(25, e.gamma));
+  const roll = clamp(e.gamma, -25, 25);
   els.horizonBar.style.transform = `rotate(${-roll}deg)`;
   els.horizonBar.classList.toggle('tilted', Math.abs(roll) > 1.5);
 });
 
+layoutViewfinder();
 requestAnimationFrame(renderDemoScene);
 startCamera();

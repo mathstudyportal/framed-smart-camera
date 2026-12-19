@@ -18,21 +18,21 @@
           <button id="gridBtn" class="pill-btn" type="button">Thirds</button>
         </div>
         <div class="hud-right">
-          <button id="scanBtn" class="pill-btn" type="button">Scan</button>
+          <button id="scanBtn" class="pill-btn" type="button">Find Shot</button>
           <button id="flipBtn" class="icon-pill" type="button" aria-label="Flip Camera">⇄</button>
         </div>
       </div>
 
       <div id="scanCoachPill" class="coach-pill hidden">
         <span class="coach-dot"></span>
-        <span id="scanCoachText">Analyzing scene...</span>
+        <span id="scanCoachText">Scanning scene...</span>
       </div>
     </header>
 
     <!-- Viewfinder Stage -->
-    <main class="stage-wrap">
+    <main id="stageWrap" class="stage-wrap">
       <div id="viewfinder" class="viewfinder">
-        <video id="videoEl" playsinline autoplay muted class="hidden"></video>
+        <video id="videoEl" playsinline webkit-playsinline autoplay muted class="hidden"></video>
         <canvas id="demoCanvas" class="hidden"></canvas>
 
         <!-- Grid Lines -->
@@ -46,7 +46,7 @@
         <!-- Horizon Level Bar -->
         <div id="horizonBar" class="horizon-bar"></div>
 
-        <!-- Scan Auto Subject Reticle -->
+        <!-- Auto Subject Reticle -->
         <div id="scanReticle" class="scan-reticle hidden"></div>
 
         <!-- Center Green Crosshair (when locked) -->
@@ -62,8 +62,8 @@
 
         <!-- Camera Permission / Fallback Banner -->
         <div id="cameraNotice" class="camera-notice hidden">
-          <p id="cameraNoticeText">Using interactive Demo Scene (camera requires HTTPS on mobile).</p>
-          <button id="retryCamBtn" class="pill-btn" type="button">Enable Camera</button>
+          <span id="cameraNoticeText">Demo Scene active</span>
+          <button id="retryCamBtn" class="pill-btn small" type="button">Enable Camera</button>
         </div>
       </div>
     </main>
@@ -78,7 +78,7 @@
       </div>
 
       <div id="frameCoachText" class="frame-coach-text">
-        Tap ✨ to frame a subject, or Scan to coach
+        Tap ✨ to box a subject, or Find Shot to auto-frame
       </div>
 
       <div id="zoomStrip" class="zoom-strip">
@@ -107,23 +107,70 @@
     <div id="flashOverlay" class="flash-overlay hidden"></div>
   </div>
 
-  <!-- Specs Frame Preview Modal -->
-  <div id="previewModal" class="modal hidden">
-    <div class="modal-top">
-      <button id="closePreviewBtn" class="pill-btn" type="button">Done</button>
-      <label class="specs-toggle">
-        <input id="specsToggle" type="checkbox" checked />
-        <span>Specs Border</span>
-      </label>
-      <a id="downloadLink" class="pill-btn accent" download="framed-shot.jpg">Save</a>
+  <!-- Framed Post-Capture Editor (Looks, Adjust, Effects, Frames) -->
+  <div id="editorModal" class="modal hidden">
+    <div class="editor-stage">
+      <canvas id="editorCanvas"></canvas>
     </div>
-    <div class="modal-body">
-      <div id="specsCard" class="specs-card">
-        <img id="previewImg" alt="Captured shot" />
-        <div id="specsMeta" class="specs-meta">
-          <strong>Shot on Framed Web</strong>
-          <span id="specsSub">1/240 · ISO 50 · ±0</span>
+
+    <div class="editor-panel">
+      <div class="editor-tabs">
+        <button class="tab-btn active" data-tab="looks" type="button">Looks</button>
+        <button class="tab-btn" data-tab="adjust" type="button">Adjust</button>
+        <button class="tab-btn" data-tab="effects" type="button">Effects</button>
+        <button class="tab-btn" data-tab="frames" type="button">Frames</button>
+      </div>
+
+      <!-- Looks -->
+      <div id="tab-looks" class="tab-content">
+        <div class="preset-row" id="looksRow">
+          <button class="preset-chip active" data-look="original" type="button">Original</button>
+          <button class="preset-chip" data-look="cine" type="button">Cine</button>
+          <button class="preset-chip" data-look="honey" type="button">Honey</button>
+          <button class="preset-chip" data-look="sienna" type="button">Sienna</button>
+          <button class="preset-chip" data-look="vivid" type="button">Vivid</button>
+          <button class="preset-chip" data-look="mono" type="button">Mono</button>
         </div>
+      </div>
+
+      <!-- Adjust -->
+      <div id="tab-adjust" class="tab-content hidden">
+        <div class="slider-list">
+          <label class="slider-row"><span>Brightness</span><input id="adjBrightness" type="range" min="-40" max="40" value="0" /></label>
+          <label class="slider-row"><span>Contrast</span><input id="adjContrast" type="range" min="-40" max="40" value="0" /></label>
+          <label class="slider-row"><span>Saturation</span><input id="adjSaturation" type="range" min="-100" max="60" value="0" /></label>
+          <label class="slider-row"><span>Warmth</span><input id="adjWarmth" type="range" min="-30" max="30" value="0" /></label>
+        </div>
+      </div>
+
+      <!-- Effects -->
+      <div id="tab-effects" class="tab-content hidden">
+        <div class="slider-list">
+          <label class="slider-row"><span>Film Grain</span><input id="fxGrain" type="range" min="0" max="40" value="0" /></label>
+          <label class="slider-row"><span>Vignette</span><input id="fxVignette" type="range" min="0" max="70" value="0" /></label>
+        </div>
+      </div>
+
+      <!-- Frames -->
+      <div id="tab-frames" class="tab-content hidden">
+        <div class="preset-row" id="framesRow">
+          <button class="preset-chip" data-frame="none" type="button">None</button>
+          <button class="preset-chip" data-frame="white" type="button">White</button>
+          <button class="preset-chip" data-frame="paper" type="button">Paper</button>
+          <button class="preset-chip active" data-frame="specs" type="button">Specs</button>
+          <button class="preset-chip" data-frame="negative" type="button">Negative</button>
+          <button class="preset-chip" data-frame="black" type="button">Black</button>
+        </div>
+        <label class="date-toggle">
+          <span>Date stamp</span>
+          <input id="dateStampToggle" type="checkbox" />
+        </label>
+      </div>
+
+      <div class="editor-actions">
+        <button id="cancelEditorBtn" class="pill-btn" type="button">Cancel</button>
+        <button id="resetEditorBtn" class="pill-btn" type="button">Reset</button>
+        <button id="saveEditorBtn" class="pill-btn accent" type="button">✓ Save</button>
       </div>
     </div>
   </div>
