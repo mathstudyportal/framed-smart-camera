@@ -70,6 +70,7 @@ const state = {
   aiFindActive: false,
   lockPhase: 'idle', // idle | sizing | aiGuiding | framingUp | locked
   box: { x: 0.30, y: 0.32, w: 0.40, h: 0.36 },
+  templatePatch: null,
   smoothSubj: null,
   aiCenteredFrames: 0,
   demoOffset: { x: 0, y: 0 },
@@ -416,12 +417,112 @@ function analyzeBestSubjectBox() {
   return { box: state.smoothSubj, avgL };
 }
 
-function runAITick() {
-  if (!state.aiFindActive && state.lockPhase !== 'aiGuiding') return;
-  const res = analyzeBestSubjectBox();
-  if (!res) return;
+// MARK: - Real-Time Patch Template Tracker (sticks yellow box to real-world object)
 
-  state.box = { ...res.box };
+function extractPatch(imgData, W, H, box) {
+  const gw = 8;
+  const gh = 8;
+  const patch = new Float32Array(gw * gh * 3);
+  const bx = box.x * W;
+  const by = box.y * H;
+  const bw = Math.max(4, box.w * W);
+  const bh = Math.max(4, box.h * H);
+
+  for (let gy = 0; gy < gh; gy += 1) {
+    const sy = clamp(Math.floor(by + ((gy + 0.5) / gh) * bh), 0, H - 1);
+    for (let gx = 0; gx < gw; gx += 1) {
+      const sx = clamp(Math.floor(bx + ((gx + 0.5) / gw) * bw), 0, W - 1);
+      const idx = (sy * W + sx) * 4;
+      const pIdx = (gy * gw + gx) * 3;
+      patch[pIdx] = imgData[idx];
+      patch[pIdx + 1] = imgData[idx + 1];
+      patch[pIdx + 2] = imgData[idx + 2];
+    }
+  }
+  return patch;
+}
+
+function trackPatchPosition(imgData, W, H, box, template) {
+  const gw = 8;
+  const gh = 8;
+  const bw = Math.max(4, box.w * W);
+  const bh = Math.max(4, box.h * H);
+  const curX = box.x * W;
+  const curY = box.y * H;
+
+  const searchR = Math.round(Math.max(W, H) * 0.20);
+  let bestX = curX;
+  let bestY = curY;
+  let bestSad = Infinity;
+
+  // Coarse search (step 4px), then fine search (step 1px)
+  for (let pass = 0; pass < 2; pass += 1) {
+    const step = pass === 0 ? 4 : 1;
+    const range = pass === 0 ? searchR : 4;
+    const baseX = pass === 0 ? curX : bestX;
+    const baseY = pass === 0 ? curY : bestY;
+
+    for (let dy = -range; dy <= range; dy += step) {
+      const candY = clamp(baseY + dy, 0, H - bh);
+      for (let dx = -range; dx <= range; dx += step) {
+        const candX = clamp(baseX + dx, 0, W - bw);
+        let sad = 0;
+        for (let gy = 0; gy < gh; gy += 1) {
+          const sy = Math.floor(candY + ((gy + 0.5) / gh) * bh);
+          for (let gx = 0; gx < gw; gx += 1) {
+            const sx = Math.floor(candX + ((gx + 0.5) / gw) * bw);
+            const idx = (sy * W + sx) * 4;
+            const pIdx = (gy * gw + gx) * 3;
+            sad += Math.abs(imgData[idx] - template[pIdx])
+                 + Math.abs(imgData[idx + 1] - template[pIdx + 1])
+                 + Math.abs(imgData[idx + 2] - template[pIdx + 2]);
+          }
+        }
+        if (sad < bestSad) {
+          bestSad = sad;
+          bestX = candX;
+          bestY = candY;
+        }
+      }
+    }
+  }
+
+  return {
+    x: clamp(bestX / W, 0.02, 0.98 - box.w),
+    y: clamp(bestY / H, 0.02, 0.98 - box.h),
+    w: box.w,
+    h: box.h
+  };
+}
+
+function captureCurrentTemplate() {
+  const src = state.usingDemoScene ? els.demoCanvas : els.video;
+  if (!state.usingDemoScene && (!els.video.videoWidth || els.video.readyState < 2)) return null;
+  workCtx.drawImage(src, 0, 0, workCanvas.width, workCanvas.height);
+  const img = workCtx.getImageData(0, 0, workCanvas.width, workCanvas.height);
+  return extractPatch(img.data, workCanvas.width, workCanvas.height, state.box);
+}
+
+function runAITick() {
+  if (state.lockPhase !== 'aiGuiding') return;
+
+  const src = state.usingDemoScene ? els.demoCanvas : els.video;
+  if (!state.usingDemoScene && (!els.video.videoWidth || els.video.readyState < 2)) return;
+
+  workCtx.drawImage(src, 0, 0, workCanvas.width, workCanvas.height);
+  const img = workCtx.getImageData(0, 0, workCanvas.width, workCanvas.height);
+
+  // If we don't have a locked template yet, let AI find the best subject once and lock its template!
+  if (!state.templatePatch) {
+    const res = analyzeBestSubjectBox();
+    if (!res) return;
+    state.box = { ...res.box };
+    state.templatePatch = extractPatch(img.data, workCanvas.width, workCanvas.height, state.box);
+  } else {
+    // Track the locked subject as the phone moves so the yellow box stays on the subject!
+    state.box = trackPatchPosition(img.data, workCanvas.width, workCanvas.height, state.box, state.templatePatch);
+  }
+
   renderSmartBox();
 
   const midX = state.box.x + state.box.w / 2;
@@ -437,8 +538,9 @@ function runAITick() {
     els.frameCoachText.textContent = 'Centered — framing up...';
     els.frameCoachText.className = 'frame-coach-text emerald';
 
-    if (state.aiCenteredFrames >= 5) {
+    if (state.aiCenteredFrames >= 4) {
       state.aiFindActive = false;
+      state.templatePatch = null;
       els.scanBtn.classList.remove('active-emerald');
       els.scanCoachPill.classList.add('hidden');
       triggerAutoZoom();
@@ -456,7 +558,7 @@ function runAITick() {
   }
 }
 
-setInterval(runAITick, 90);
+setInterval(runAITick, 66);
 
 // MARK: - Smart Box Rendering & Lock Flow
 
@@ -516,19 +618,17 @@ function lockDrawnBox() {
   const dy = midY - 0.5;
 
   if (Math.abs(dx) <= 0.11 && Math.abs(dy) <= 0.11) {
+    state.templatePatch = null;
     triggerAutoZoom();
     return;
   }
 
+  state.templatePatch = captureCurrentTemplate();
+  state.aiCenteredFrames = 0;
   const nudge = Math.abs(dx) >= Math.abs(dy)
     ? (dx < 0 ? '← Move phone left' : 'Move phone right →')
     : (dy < 0 ? '↑ Tilt phone up' : 'Tilt phone down ↓');
   setLockPhase('aiGuiding', nudge);
-
-  setTimeout(() => {
-    if (state.lockPhase !== 'aiGuiding') return;
-    triggerAutoZoom();
-  }, 850);
 }
 
 function triggerAutoZoom() {
@@ -686,9 +786,11 @@ els.scanBtn.addEventListener('click', () => {
 
   if (state.aiFindActive) {
     state.smoothSubj = null;
+    state.templatePatch = null;
     state.aiCenteredFrames = 0;
     setLockPhase('aiGuiding', 'AI finding best shot...');
   } else {
+    state.templatePatch = null;
     setLockPhase('idle', 'Tap ✨ to box a subject, or Find Shot to auto-frame');
   }
 });
